@@ -18,7 +18,7 @@
  */
 import {
   Fn, If, abs, clamp, exp, float, floor, instanceIndex, instancedArray, int, length, max, min, mx_noise_float, round,
-  select, smoothstep, texture, textureStore, uint, uniform, uvec2, vec2, vec3, vec4,
+  saturate, select, smoothstep, texture, textureStore, uint, uniform, uvec2, vec2, vec3, vec4,
 } from 'three/tsl';
 import { HalfFloatType, LinearFilter, RepeatWrapping, StorageTexture, Vector2, type ComputeNode, type Node, type StorageBufferNode, type WebGPURenderer } from 'three/webgpu';
 import { hullBottomY, type WakeSolver } from '../wake/WakeSolver';
@@ -148,6 +148,10 @@ export class FoamSolver {
         const churn = a.y.mul(churnDecay).toVar();
         const foam = a.x.mul(exp(dt.div(u.uFoamTau).negate())).add(a.y.mul(float(1).sub(churnDecay)).mul(0.35)).toVar();
         const jet = a.zw.mul(exp(dt.div(u.uJetTau).negate())).toVar();
+        // Source rates (1/s), applied with saturation dF = rate·(1 − F)·dt so overlapping sources
+        // (a boat circling over its own wake) approach full coverage asymptotically, not linearly.
+        const srcFoam = float(0).toVar();
+        const srcChurn = float(0).toVar();
 
         // --- propeller wash: jet core along the thrust axis behind the propeller
         const toCell = xw.sub(u.uPropPos);
@@ -159,8 +163,8 @@ export class FoamSolver {
           const sigma = t.mul(0.12).add(0.28);
           const g = exp(perp.mul(perp).div(sigma.mul(sigma).mul(-2))).mul(select(along.lessThan(-0.3), float(0), float(1)));
           const s = u.uJetStrength.mul(g);
-          churn.addAssign(dt.mul(s).mul(4));
-          foam.addAssign(dt.mul(s).mul(0.6));
+          srcChurn.addAssign(s.mul(4));
+          srcFoam.addAssign(s.mul(0.6));
           const k = float(1).sub(exp(dt.mul(g).mul(-10)));
           jet.assign(jet.add(u.uJetDir.mul(u.uJetDv).sub(jet).mul(k.mul(min(u.uJetStrength.mul(4), 1)))));
         });
@@ -179,17 +183,19 @@ export class FoamSolver {
           const speedF = smoothstep(1.5, 9.0, u.uHullSpeed);
           // Waterline: the edge of the wetted footprint (shallow immersion), where spray sheets separate.
           const band = smoothstep(0.0, 0.03, depth).mul(float(1).sub(smoothstep(0.06, 0.16, depth))).mul(select(ly.lessThan(100), float(1), float(0)));
-          foam.addAssign(dt.mul(band).mul(speedF).mul(2.5));
-          churn.addAssign(dt.mul(band).mul(speedF).mul(1));
+          srcFoam.addAssign(band.mul(speedF).mul(2.5));
+          srcChurn.addAssign(band.mul(speedF));
           // Transom: separated flow behind the stern.
           const behind = smoothstep(-2.6, -3.1, lx).mul(float(1).sub(smoothstep(-4.2, -5.5, lx)));
           const across = float(1).sub(smoothstep(0.7, 1.05, abs(lz)));
-          churn.addAssign(dt.mul(behind).mul(across).mul(speedF).mul(4));
+          srcChurn.addAssign(behind.mul(across).mul(speedF).mul(4));
         });
 
         // --- steep wake crests (breaking-likelihood proxy from the wake slope)
         const slope = length(wk.yz);
-        foam.addAssign(dt.mul(smoothstep(u.uCrestSlope.x, u.uCrestSlope.y, slope)).mul(3));
+        srcFoam.addAssign(smoothstep(u.uCrestSlope.x, u.uCrestSlope.y, slope).mul(1.2));
+        foam.addAssign(srcFoam.mul(dt).mul(float(1).sub(saturate(foam))));
+        churn.addAssign(srcChurn.mul(dt).mul(float(1).sub(saturate(churn))));
 
         out.assign(vec4(clamp(foam, 0, 1), clamp(churn, 0, 1), jet));
       });

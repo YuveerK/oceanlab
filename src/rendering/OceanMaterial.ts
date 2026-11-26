@@ -252,22 +252,24 @@ export function createOceanMaterial(
     const water = skyRefl.rgb.mul(fres).add(spec).add(body).toVar();
 
     // Foam (whitecaps + vessel foam), noise only modulates the physical density field.
-    // Lacy structure: bubbles gather on cell boundaries (Worley F2 − F1 edges) at two scales plus a
-    // patchy fBm; the density field decides how much of that structure is covered. Beyond the
-    // footprint where the lace is resolved, coverage tends to its expected value (the density).
-    const noiseA = mx_noise_float(vec3(x0.mul(0.9), 0.0)).mul(0.5).add(0.5);
-    const noiseB = mx_noise_float(vec3(x0.mul(3.7), 1.7)).mul(0.5).add(0.5);
-    const tex = noiseA.mul(0.6).add(noiseB.mul(0.4));
-    const warp = vec2(mx_noise_float(vec3(x0.mul(0.35), 3.1)), mx_noise_float(vec3(x0.mul(0.35), 8.7))).mul(1.3);
-    const wc = mx_worley_noise_vec2(x0.mul(1.1).add(warp));
-    const wf = mx_worley_noise_vec2(x0.mul(3.3).add(warp.mul(2.0)).add(17.3));
-    const edgeC = float(1).sub(smoothstep(0.0, 0.12, wc.y.sub(wc.x)));
-    const edgeF = float(1).sub(smoothstep(0.0, 0.1, wf.y.sub(wf.x)));
-    const lace = max(edgeC.mul(0.6), edgeF.mul(0.45)).mul(noiseB.mul(0.4).add(0.6));
-    const pattern = saturate(lace.add(tex.mul(0.5)).sub(0.15));
+    // Patchy structure: a domain-warped fBm sets streaks and holes; soft fine-scale Worley edges
+    // add bubble-cluster detail without dominating (hard cell edges read as a polygon net). The
+    // density field decides how much of the pattern is covered. Beyond the footprint where the
+    // pattern is resolved, coverage tends to its expected value (the density).
+    const warp = vec2(mx_noise_float(vec3(x0.mul(0.3), 3.1)), mx_noise_float(vec3(x0.mul(0.3), 8.7))).mul(1.6);
+    const xw = x0.add(warp);
+    const fbm = mx_noise_float(vec3(xw.mul(0.55), 0.0))
+      .mul(0.5)
+      .add(mx_noise_float(vec3(xw.mul(1.6), 1.7)).mul(0.3))
+      .add(mx_noise_float(vec3(xw.mul(4.7), 5.3)).mul(0.2))
+      .mul(0.6)
+      .add(0.5);
+    const wf = mx_worley_noise_vec2(xw.mul(2.6).add(17.3));
+    const cells = float(1).sub(smoothstep(0.0, 0.3, wf.y.sub(wf.x)));
+    const pattern = saturate(fbm.mul(0.8).add(cells.mul(0.3)).sub(0.05));
     const foamDensity = saturate(whitecap.mul(uniforms.foamStrength).add(vesselFoam).add(churn.mul(0.45)));
-    const thr = float(1).sub(foamDensity.mul(1.15));
-    const laceCov = smoothstep(thr, thr.add(0.28), pattern);
+    const thr = float(1).sub(foamDensity.mul(1.2));
+    const laceCov = smoothstep(thr, thr.add(0.35), pattern).mul(mix(float(0.55), float(1), foamDensity));
     const resolved = float(1).sub(smoothstep(0.15, 0.6, footprint.mul(1.4)));
     const coverage = saturate(mix(foamDensity, laceCov, resolved));
     const foamAlbedo = vec3(0.82, 0.86, 0.88);

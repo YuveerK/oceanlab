@@ -1,0 +1,19 @@
+{
+  "scenario": "sturn",
+  "label": "S-turn (80 % throttle, ±full helm every 6 s, moderate sea)",
+  "frames": 3596,
+  "durationS": 25,
+  "fpsMean": 143.80606176887397,
+  "frameMsMean": 6.95380978868058,
+  "frameMsP50": 6.900000095367432,
+  "frameMsP95": 7.200000047683716,
+  "frameMsP99": 7.700000047683716,
+  "cpuMsMean": 1.5159065618000518,
+  "gpuRenderMsMean": 0.8846509693132002,
+  "gpuComputeMsMean": 1.754326551453161,
+  "maxSpeedKn": 23.26879669751838,
+  "adapter": "nvidia / turing",
+  "canvas": "1600×900",
+  "pixelRatio": 1,
+  "note": "Frame times are wall-clock between animation frames (capped by display refresh / vsync)."
+}
