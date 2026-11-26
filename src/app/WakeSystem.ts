@@ -181,10 +181,15 @@ export class WakeSystem {
       this.loadVolume += (Math.max(ph.forces.force[1], 0) / (RHO_WATER * GRAVITY) - this.loadVolume) * (1 - Math.exp(-dt / 0.2));
       const geo = this.footprintVolume(t.x, t.y, t.z, R);
       const scale = geo > 1e-3 ? Math.min(this.loadVolume / geo, 20) : 0;
-      s.uHullGain.value = this.enabled ? Math.min(1, this.gainTime / 2) * scale : 0;
+      const ramp = this.enabled ? Math.min(1, this.gainTime / 2) : 0;
+      s.uHullGain.value = ramp * scale;
       // Window centre trails the boat along its velocity so most of the domain holds the wake.
       const v = ph.body.linvel();
+      s.uBoatVel.value.set(v.x, v.z);
       const sp = Math.hypot(v.x, v.z);
+      // Wave-making strength tracks speed; keeps Kelvin arms alive even when the hydrostatic
+      // footprint shrinks under planing (which would otherwise drive uHullGain → 0).
+      s.uWaveMake.value = ramp * Math.min(Math.max((sp - 1.5) / 7, 0), 1);
       const lead = Math.min(sp / 8, 1) * 0.22 * s.size;
       const tx = sp > 0.1 ? (-v.x / sp) * lead : 0;
       const tz = sp > 0.1 ? (-v.z / sp) * lead : 0;
@@ -194,6 +199,8 @@ export class WakeSystem {
       s.uCenter.value.set(t.x + this.centerOffset.x, t.z + this.centerOffset.y);
     } else {
       s.uHullGain.value = 0;
+      s.uWaveMake.value = 0;
+      s.uBoatVel.value.set(0, 0);
       s.uCenter.value.set(app.target.position.x, app.target.position.z);
     }
     for (let i = 0; i < MAX_IMPULSES; i++) {

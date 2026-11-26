@@ -52,7 +52,7 @@ export class FoamSolver {
   /** Hull water-relative speed (m/s) for waterline/transom foam. */
   readonly uHullSpeed = uniform(0);
   /** Steep wake crests: slope threshold band for breaking foam. */
-  readonly uCrestSlope = uniform(new Vector2(0.22, 0.42));
+  readonly uCrestSlope = uniform(new Vector2(0.28, 0.55));
   readonly uTurbulence = uniform(1.2);
   private readonly F: [StorageBufferNode<'vec4'>, StorageBufferNode<'vec4'>];
   private readonly kernels: [ComputeNode, ComputeNode];
@@ -163,8 +163,8 @@ export class FoamSolver {
           const sigma = t.mul(0.12).add(0.28);
           const g = exp(perp.mul(perp).div(sigma.mul(sigma).mul(-2))).mul(select(along.lessThan(-0.3), float(0), float(1)));
           const s = u.uJetStrength.mul(g);
-          srcChurn.addAssign(s.mul(4));
-          srcFoam.addAssign(s.mul(0.6));
+          srcChurn.addAssign(s.mul(2.8));
+          srcFoam.addAssign(s.mul(0.35));
           const k = float(1).sub(exp(dt.mul(g).mul(-10)));
           jet.assign(jet.add(u.uJetDir.mul(u.uJetDv).sub(jet).mul(k.mul(min(u.uJetStrength.mul(4), 1)))));
         });
@@ -183,17 +183,17 @@ export class FoamSolver {
           const speedF = smoothstep(1.5, 9.0, u.uHullSpeed);
           // Waterline: the edge of the wetted footprint (shallow immersion), where spray sheets separate.
           const band = smoothstep(0.0, 0.03, depth).mul(float(1).sub(smoothstep(0.06, 0.16, depth))).mul(select(ly.lessThan(100), float(1), float(0)));
-          srcFoam.addAssign(band.mul(speedF).mul(2.5));
-          srcChurn.addAssign(band.mul(speedF));
+          srcFoam.addAssign(band.mul(speedF).mul(1.4));
+          srcChurn.addAssign(band.mul(speedF).mul(0.6));
           // Transom: separated flow behind the stern.
           const behind = smoothstep(-2.6, -3.1, lx).mul(float(1).sub(smoothstep(-4.2, -5.5, lx)));
           const across = float(1).sub(smoothstep(0.7, 1.05, abs(lz)));
-          srcChurn.addAssign(behind.mul(across).mul(speedF).mul(4));
+          srcChurn.addAssign(behind.mul(across).mul(speedF).mul(2.5));
         });
 
         // --- steep wake crests (breaking-likelihood proxy from the wake slope)
         const slope = length(wk.yz);
-        srcFoam.addAssign(smoothstep(u.uCrestSlope.x, u.uCrestSlope.y, slope).mul(1.2));
+        srcFoam.addAssign(smoothstep(u.uCrestSlope.x, u.uCrestSlope.y, slope).mul(0.55));
         foam.addAssign(srcFoam.mul(dt).mul(float(1).sub(saturate(foam))));
         churn.addAssign(srcChurn.mul(dt).mul(float(1).sub(saturate(churn))));
 

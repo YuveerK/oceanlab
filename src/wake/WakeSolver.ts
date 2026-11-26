@@ -50,9 +50,9 @@ export const DEFAULT_WAKE: WakeSolverOptions = {
   n: 512,
   size: 256,
   depth: 500,
-  damping: 0.02,
-  viscosity: 0.002,
-  pressureFilter: 0.5,
+  damping: 0.008,
+  viscosity: 0.0005,
+  pressureFilter: 0.28,
   spongeInner: 0.78,
   spongeRate: 4,
 };
@@ -84,15 +84,22 @@ export class WakeSolver {
   readonly uCenter = uniform(new Vector2());
   readonly uWindowInner = uniform(0.62);
   readonly uDepth = uniform(500);
-  readonly uDamping = uniform(0.02);
-  readonly uViscosity = uniform(0.002);
-  readonly uFilter = uniform(0.5);
+  readonly uDamping = uniform(0.008);
+  readonly uViscosity = uniform(0.0005);
+  readonly uFilter = uniform(0.28);
   readonly uDt = uniform(1 / 60);
   /** Boat pose: position, and rotation rows (row-major R, local→world). */
   readonly uBoatPos = uniform(new Vector3(0, -100, 0));
   readonly uBoatR0 = uniform(new Vector3(1, 0, 0));
   readonly uBoatR1 = uniform(new Vector3(0, 1, 0));
   readonly uBoatR2 = uniform(new Vector3(0, 0, 1));
+  /** Horizontal water-relative velocity (scene xz), used for the slender-ship Kelvin source pair. */
+  readonly uBoatVel = uniform(new Vector2());
+  /**
+   * Strength of the speed-dependent Kelvin wave-making sources (0..1), independent of hydrostatic
+   * load normalisation so a planing hull still radiates divergent/transverse arms.
+   */
+  readonly uWaveMake = uniform(0);
   /** Local water plane under the boat: (η at boat x/z, ∂η/∂x, ∂η/∂z). */
   readonly uPlane = uniform(new Vector3());
   /**
@@ -167,7 +174,8 @@ export class WakeSolver {
     const L = this.size;
     const dx = L / n;
     const o = this.options;
-    const { uCenter, uBoatPos, uBoatR0, uBoatR1, uBoatR2, uPlane, uHullGain, uImpulses, uDt } = this;
+    const { uCenter, uBoatPos, uBoatR0, uBoatR1, uBoatR2, uBoatVel, uWaveMake, uPlane, uHullGain, uImpulses, uDt } = this;
+    const g = GRAVITY;
     return Fn(() => {
       const i = instanceIndex;
       const ix = i.bitAnd(uint(n - 1));
@@ -186,7 +194,7 @@ export class WakeSolver {
       const dzw = w.y.sub(uBoatPos.z);
       const yw = uBoatPos.y.toVar();
       const head = float(0).toVar();
-      const near = abs(dxw).lessThan(4.0).and(abs(dzw).lessThan(4.0));
+      const near = abs(dxw).lessThan(6.0).and(abs(dzw).lessThan(6.0));
       If(near.and(uHullGain.greaterThan(0)), () => {
         for (let it = 0; it < 2; it++) {
           const dy = yw.sub(uBoatPos.y);
@@ -198,6 +206,27 @@ export class WakeSolver {
         }
         const plane = uPlane.x.add(uPlane.y.mul(dxw)).add(uPlane.z.mul(dzw));
         head.assign(min(max(plane.sub(yw), 0).mul(uHullGain), 3.0));
+      });
+      // Slender-ship Kelvin pair: bow elevation (negative head) + stern trough, ∝ U²/g.
+      // Enriches the pressure spectrum so divergent/transverse arms radiate visibly; not a foam fake.
+      const spd2 = uBoatVel.dot(uBoatVel);
+      If(spd2.greaterThan(1.0).and(uWaveMake.greaterThan(0.02)), () => {
+        const amp = min(spd2.div(g).mul(0.35), 1.6).mul(uWaveMake);
+        const fwd = vec2(uBoatR0.x, uBoatR0.z);
+        const bow = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(2.6));
+        const stern = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-2.9));
+        const db = w.sub(bow);
+        const ds = w.sub(stern);
+        head.addAssign(amp.negate().mul(exp(db.dot(db).mul(-1.0 / (0.75 * 0.75 * 2)))));
+        head.addAssign(amp.mul(0.9).mul(exp(ds.dot(ds).mul(-1.0 / (0.95 * 0.95 * 2)))));
+        // Side lobes near the shoulders feed the divergent-wave arms.
+        const port = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.5)).add(vec2(uBoatR2.x, uBoatR2.z).mul(1.1));
+        const stbd = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.5)).add(vec2(uBoatR2.x, uBoatR2.z).mul(-1.1));
+        const side = amp.mul(0.45);
+        const dp = w.sub(port);
+        const dt2 = w.sub(stbd);
+        head.addAssign(side.mul(exp(dp.dot(dp).mul(-1.0 / (0.5 * 0.5 * 2)))));
+        head.addAssign(side.mul(exp(dt2.dot(dt2).mul(-1.0 / (0.5 * 0.5 * 2)))));
       });
       for (let k = 0; k < MAX_IMPULSES; k++) {
         const im = uImpulses.element(k) as unknown as Node<'vec4'>;

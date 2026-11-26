@@ -20,7 +20,7 @@
  */
 import {
   Fn, abs, clamp, cameraPosition, dot, exp, float, fwidth, instancedBufferAttribute, length, max, min, mix,
-  mx_noise_float, mx_worley_noise_vec2, normalize, pmremTexture, positionGeometry, positionWorld, pow, reflect, round, floor, select,
+  mx_noise_float, normalize, pmremTexture, positionGeometry, positionWorld, pow, reflect, round, floor, select,
   smoothstep, sqrt, texture, uniform, varyingProperty, vec2, vec3, vec4, fract, If, saturate, int,
 } from 'three/tsl';
 import { Color, InstancedBufferAttribute, MeshBasicNodeMaterial, Vector2, Vector3, type Node, type CubeTexture, type StorageTexture, type Texture } from 'three/webgpu';
@@ -133,7 +133,8 @@ export function createOceanMaterial(
       const r = max(abs(rel.x), abs(rel.y));
       const win = float(1).sub(smoothstep(local.windowInner, float(0.98), r));
       const wk = texture(local.wakeTexture, xz.div(local.domainSize)).level(float(0));
-      disp.y.addAssign(wk.x.mul(win));
+      // Geometric wake displacement (emphasised so ripples read against the FFT sea).
+      disp.y.addAssign(wk.x.mul(win).mul(2.25));
     }
     vUndisplaced.assign(xz);
     vSpacing.assign(effSpacing);
@@ -180,8 +181,9 @@ export function createOceanMaterial(
       const r = max(abs(rel.x), abs(rel.y));
       wakeWin.assign(float(1).sub(smoothstep(local.windowInner, float(0.98), r)));
       const wk = texture(local.wakeTexture, x0.div(local.domainSize));
-      ex.addAssign(wk.y.mul(wakeWin));
-      ez.addAssign(wk.z.mul(wakeWin));
+      // Match the geometric emphasis so normals stay consistent with displaced vertices.
+      ex.addAssign(wk.y.mul(wakeWin).mul(2.25));
+      ez.addAssign(wk.z.mul(wakeWin).mul(2.25));
       wakeEta.assign(wk.x);
       const frel = x0.sub(local.foamDomainCenter).div(local.foamDomainSize.mul(0.5));
       const fr = max(abs(frel.x), abs(frel.y));
@@ -251,30 +253,30 @@ export function createOceanMaterial(
 
     const water = skyRefl.rgb.mul(fres).add(spec).add(body).toVar();
 
-    // Foam (whitecaps + vessel foam), noise only modulates the physical density field.
-    // Patchy structure: a domain-warped fBm sets streaks and holes; soft fine-scale Worley edges
-    // add bubble-cluster detail without dominating (hard cell edges read as a polygon net). The
-    // density field decides how much of the pattern is covered. Beyond the footprint where the
-    // pattern is resolved, coverage tends to its expected value (the density).
-    const warp = vec2(mx_noise_float(vec3(x0.mul(0.3), 3.1)), mx_noise_float(vec3(x0.mul(0.3), 8.7))).mul(1.6);
+    // Foam: density is physical; noise always breaks coverage so whole CDLOD triangles never light up
+    // as solid white facets (the “polygon foam” look). No Worley/cellular edges.
+    const warp = vec2(mx_noise_float(vec3(x0.mul(0.22), 3.1)), mx_noise_float(vec3(x0.mul(0.22), 8.7))).mul(2.2);
     const xw = x0.add(warp);
-    const fbm = mx_noise_float(vec3(xw.mul(0.55), 0.0))
+    const fbm = mx_noise_float(vec3(xw.mul(0.45), 0.0))
+      .mul(0.4)
+      .add(mx_noise_float(vec3(xw.mul(1.4), 1.7)).mul(0.3))
+      .add(mx_noise_float(vec3(xw.mul(4.2), 5.3)).mul(0.2))
+      .add(mx_noise_float(vec3(xw.mul(9.0), 2.1)).mul(0.1))
       .mul(0.5)
-      .add(mx_noise_float(vec3(xw.mul(1.6), 1.7)).mul(0.3))
-      .add(mx_noise_float(vec3(xw.mul(4.7), 5.3)).mul(0.2))
-      .mul(0.6)
       .add(0.5);
-    const wf = mx_worley_noise_vec2(xw.mul(2.6).add(17.3));
-    const cells = float(1).sub(smoothstep(0.0, 0.3, wf.y.sub(wf.x)));
-    const pattern = saturate(fbm.mul(0.8).add(cells.mul(0.3)).sub(0.05));
-    const foamDensity = saturate(whitecap.mul(uniforms.foamStrength).add(vesselFoam).add(churn.mul(0.45)));
-    const thr = float(1).sub(foamDensity.mul(1.2));
-    const laceCov = smoothstep(thr, thr.add(0.35), pattern).mul(mix(float(0.55), float(1), foamDensity));
-    const resolved = float(1).sub(smoothstep(0.15, 0.6, footprint.mul(1.4)));
-    const coverage = saturate(mix(foamDensity, laceCov, resolved));
-    const foamAlbedo = vec3(0.82, 0.86, 0.88);
-    const foamCol = foamAlbedo.mul(uniforms.sunIrr.mul(NdotL.mul(0.8).add(0.2)).mul(sunVisible).add(skyIrr)).div(Math.PI);
-    water.assign(mix(water, foamCol, coverage.mul(0.92)));
+    const streak = mx_noise_float(vec3(xw.x.mul(0.3), xw.y.mul(2.2), 9.0)).mul(0.5).add(0.5);
+    const pattern = saturate(fbm.mul(0.6).add(streak.mul(0.4)));
+    const foamDensity = saturate(whitecap.mul(uniforms.foamStrength).add(vesselFoam).add(churn.mul(0.4)));
+    // Always multiply by noise (even at density=1) so coverage cannot become a flat triangle fill.
+    const coverage = saturate(foamDensity.mul(pattern.mul(0.75).add(0.2)));
+    const foamAlbedo = vec3(0.78, 0.84, 0.87);
+    const foamCol = foamAlbedo.mul(uniforms.sunIrr.mul(NdotL.mul(0.75).add(0.25)).mul(sunVisible).add(skyIrr)).div(Math.PI);
+    water.assign(mix(water, foamCol, coverage.mul(0.72)));
+    // Wake height cue in shaded mode: slight darkening of troughs / lift of crests so Kelvin arms
+    // remain readable against the FFT sea without switching to debug η.
+    If(wakeWin.greaterThan(0.01), () => {
+      water.mulAssign(wakeEta.mul(wakeWin).mul(0.55).add(1.0));
+    });
 
     // Aerial perspective toward the horizon sky radiance in the view direction.
     const fogDir = normalize(vec3(V.x.negate(), 0.03, V.z.negate()));
