@@ -3,6 +3,8 @@ export interface HudData {
   fps: number;
   frameMs: number;
   cpuMs: number;
+  gpuRenderMs: number | null;
+  gpuComputeMs: number | null;
   simTime: number;
   paused: boolean;
   camera: string;
@@ -46,7 +48,9 @@ export class Hud {
     if (!this.visible) return;
     const f = (v: number, p = 1) => v.toFixed(p);
     const lines = [
-      `<span class="k">FPS</span> ${f(d.fps, 0)} <span class="dim">(${f(d.frameMs, 1)} ms frame, ${f(d.cpuMs, 1)} ms CPU)</span>`,
+      `<span class="k">FPS</span> ${f(d.fps, 0)} <span class="dim">(${f(d.frameMs, 1)} ms frame, ${f(d.cpuMs, 1)} ms CPU${
+        d.gpuRenderMs !== null ? `, GPU ${f(d.gpuRenderMs, 2)} render + ${f(d.gpuComputeMs ?? 0, 2)} compute ms` : ''
+      })</span>`,
       `<span class="k">Sim</span> ${f(d.simTime, 1)} s${d.paused ? ' <b class="warn">PAUSED</b>' : ''} · <span class="k">Cam</span> ${d.camera}`,
     ];
     if (d.speedKn !== null && d.throttle !== null && d.headingDeg !== null) {
@@ -59,7 +63,7 @@ export class Hud {
         d.hsRealised !== null ? ` / ${f(d.hsRealised, 2)} m (measured)` : ''
       } · Tp ${f(d.peakPeriod, 1)} s`,
       `<span class="k">Mesh</span> ${d.nodes} patches · ${(d.triangles / 1e6).toFixed(2)} M tris · <span class="k">Query</span> ${d.waterQuery}`,
-      ...d.extra,
+      ...d.extra.filter(Boolean),
     );
     this.el.innerHTML = lines.join('<br>');
   }

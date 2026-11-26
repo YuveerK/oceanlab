@@ -30,6 +30,8 @@ async function main(): Promise<void> {
     (window as unknown as { __oceanlabShot: (c: string) => void }).__oceanlabShot = (c) => app.runCommand(c);
     window.__oceanlab!.ready = true;
     overlay.classList.add('hidden');
+    const bench = new URLSearchParams(location.search).get('bench');
+    if (bench) setTimeout(() => app.runCommand(`bench:${bench}`), 1500);
   } catch (e) {
     if (e instanceof CapabilityError) {
       fail(

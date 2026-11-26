@@ -23,6 +23,7 @@ import { CameraRig, type CameraTarget } from './CameraRig';
 import { BoatSystem, initRapier } from './BoatSystem';
 import { WakeSystem } from './WakeSystem';
 import { SprayDriver } from './SprayDriver';
+import { BenchmarkRunner } from './Benchmark';
 import { Input } from './Input';
 
 /** Floating-origin quantum: a multiple of every periodic domain (FFT cascades and local rings). */
@@ -52,6 +53,13 @@ export class App {
   gui: GUI | null = null;
   boat: BoatSystem | null = null;
   spray: SprayDriver | null = null;
+  bench: BenchmarkRunner | null = null;
+  adapterInfo = '';
+  trackGpuTime = false;
+  private gpuRenderMs: number | null = null;
+  private gpuComputeMs: number | null = null;
+  private gpuFramesSince = 0;
+  private gpuPending = false;
   settings: Settings;
   /** World position of the scene origin (scene = world − origin). */
   readonly origin = new Vector3();
@@ -75,7 +83,9 @@ export class App {
     if (!caps.ok && !caps.adapterFound) {
       throw new CapabilityError(caps.problems.join('\n'), caps);
     }
-    const renderer = new WebGPURenderer({ antialias: true, reversedDepthBuffer: true, powerPreference: 'high-performance' });
+    const q = new URLSearchParams(location.search);
+    const trackTimestamp = q.has('gputime') || q.has('bench');
+    const renderer = new WebGPURenderer({ antialias: true, reversedDepthBuffer: true, powerPreference: 'high-performance', trackTimestamp });
     status('Creating GPU device…');
     await renderer.init();
     if (!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend) {
@@ -89,11 +99,14 @@ export class App {
     if (caps.problems.length) console.warn('[OceanLab] capability warnings:', caps.problems);
     status('Building ocean spectrum and GPU pipelines…');
     const app = new App(renderer, container);
+    app.adapterInfo = caps.adapterInfo;
+    app.trackGpuTime = trackTimestamp;
     status('Loading physics (Rapier WASM)…');
     await initRapier();
     app.boat = new BoatSystem(app, app.wake.queryInputs);
     app.wake.attach(app, app.boat);
     app.spray = new SprayDriver(app, app.boat);
+    app.bench = new BenchmarkRunner(app);
     app.applySettings();
     status('Compiling shaders…');
     await app.warmup();
@@ -211,7 +224,28 @@ export class App {
 
     this.renderer.render(this.scene, this.camera);
     this.updateStats(realDt);
+    this.bench?.record(realDt * 1000, this.cpuMs);
+    if (this.trackGpuTime) this.resolveGpuTime();
   };
+
+  /** Timestamp-query GPU times, averaged over the frames since the previous resolve. */
+  private resolveGpuTime(): void {
+    this.gpuFramesSince++;
+    if (this.gpuPending) return;
+    const frames = this.gpuFramesSince;
+    this.gpuFramesSince = 0;
+    this.gpuPending = true;
+    Promise.all([this.renderer.resolveTimestampsAsync('render'), this.renderer.resolveTimestampsAsync('compute')])
+      .then(([r, c]) => {
+        if (typeof r === 'number' && typeof c === 'number' && frames > 0) {
+          this.gpuRenderMs = r / frames;
+          this.gpuComputeMs = c / frames;
+          this.bench?.recordGpu(this.gpuRenderMs, this.gpuComputeMs);
+        }
+      })
+      .catch(() => (this.trackGpuTime = false))
+      .finally(() => (this.gpuPending = false));
+  }
 
   private maybeRebase(): void {
     const t = this.target.position;
@@ -240,6 +274,8 @@ export class App {
         fps: this.fps,
         frameMs: this.frameMs,
         cpuMs: this.cpuMs,
+        gpuRenderMs: this.gpuRenderMs,
+        gpuComputeMs: this.gpuComputeMs,
         simTime: this.clock.simTime,
         paused: this.clock.paused,
         camera: this.rig.mode,
@@ -398,6 +434,8 @@ export class App {
         saveSettings(s);
       });
     sim.add({ reset: () => this.resetSimulation() }, 'reset').name('Reset simulation (R)');
+    sim.add({ run: () => this.bench?.start('straight') }, 'run').name('Benchmark: straight run');
+    sim.add({ run: () => this.bench?.start('sturn') }, 'run').name('Benchmark: S-turn');
     sim
       .add(
         {
@@ -482,6 +520,9 @@ export class App {
         }
         case 'wake':
           this.wake.enabled = v !== '0';
+          break;
+        case 'bench':
+          this.bench?.start(v);
           break;
         case 'wakemode':
           this.settings.wake.mode = v === 'baseline' ? 'baseline' : 'spectral';
