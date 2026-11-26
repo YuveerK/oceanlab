@@ -50,9 +50,9 @@ export const DEFAULT_WAKE: WakeSolverOptions = {
   n: 512,
   size: 256,
   depth: 500,
-  damping: 0.008,
-  viscosity: 0.0005,
-  pressureFilter: 0.28,
+  damping: 0.015,
+  viscosity: 0.001,
+  pressureFilter: 0.35,
   spongeInner: 0.78,
   spongeRate: 4,
 };
@@ -84,9 +84,9 @@ export class WakeSolver {
   readonly uCenter = uniform(new Vector2());
   readonly uWindowInner = uniform(0.62);
   readonly uDepth = uniform(500);
-  readonly uDamping = uniform(0.008);
-  readonly uViscosity = uniform(0.0005);
-  readonly uFilter = uniform(0.28);
+  readonly uDamping = uniform(0.015);
+  readonly uViscosity = uniform(0.001);
+  readonly uFilter = uniform(0.35);
   readonly uDt = uniform(1 / 60);
   /** Boat pose: position, and rotation rows (row-major R, local→world). */
   readonly uBoatPos = uniform(new Vector3(0, -100, 0));
@@ -205,28 +205,28 @@ export class WakeSolver {
           yw.assign(uBoatPos.y.add(uBoatR1.x.mul(lx)).add(uBoatR1.y.mul(ly)).add(uBoatR1.z.mul(lz)));
         }
         const plane = uPlane.x.add(uPlane.y.mul(dxw)).add(uPlane.z.mul(dzw));
-        head.assign(min(max(plane.sub(yw), 0).mul(uHullGain), 3.0));
+        head.assign(min(max(plane.sub(yw), 0).mul(uHullGain), 1.8));
       });
       // Slender-ship Kelvin pair: bow elevation (negative head) + stern trough, ∝ U²/g.
-      // Enriches the pressure spectrum so divergent/transverse arms radiate visibly; not a foam fake.
+      // Modest amplitudes — large sources pile into an unphysical tubular stern ridge.
       const spd2 = uBoatVel.dot(uBoatVel);
       If(spd2.greaterThan(1.0).and(uWaveMake.greaterThan(0.02)), () => {
-        const amp = min(spd2.div(g).mul(0.35), 1.6).mul(uWaveMake);
+        const amp = min(spd2.div(g).mul(0.1), 0.45).mul(uWaveMake);
         const fwd = vec2(uBoatR0.x, uBoatR0.z);
-        const bow = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(2.6));
-        const stern = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-2.9));
+        const bow = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(2.5));
+        const stern = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-2.8));
         const db = w.sub(bow);
         const ds = w.sub(stern);
-        head.addAssign(amp.negate().mul(exp(db.dot(db).mul(-1.0 / (0.75 * 0.75 * 2)))));
-        head.addAssign(amp.mul(0.9).mul(exp(ds.dot(ds).mul(-1.0 / (0.95 * 0.95 * 2)))));
-        // Side lobes near the shoulders feed the divergent-wave arms.
-        const port = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.5)).add(vec2(uBoatR2.x, uBoatR2.z).mul(1.1));
-        const stbd = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.5)).add(vec2(uBoatR2.x, uBoatR2.z).mul(-1.1));
-        const side = amp.mul(0.45);
+        head.addAssign(amp.negate().mul(exp(db.dot(db).mul(-1.0 / (1.1 * 1.1 * 2)))));
+        head.addAssign(amp.mul(0.7).mul(exp(ds.dot(ds).mul(-1.0 / (1.3 * 1.3 * 2)))));
+        // Soft shoulder lobes feed divergent arms without dominating the centreline.
+        const port = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.4)).add(vec2(uBoatR2.x, uBoatR2.z).mul(1.05));
+        const stbd = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.4)).add(vec2(uBoatR2.x, uBoatR2.z).mul(-1.05));
+        const side = amp.mul(0.22);
         const dp = w.sub(port);
         const dt2 = w.sub(stbd);
-        head.addAssign(side.mul(exp(dp.dot(dp).mul(-1.0 / (0.5 * 0.5 * 2)))));
-        head.addAssign(side.mul(exp(dt2.dot(dt2).mul(-1.0 / (0.5 * 0.5 * 2)))));
+        head.addAssign(side.mul(exp(dp.dot(dp).mul(-1.0 / (0.7 * 0.7 * 2)))));
+        head.addAssign(side.mul(exp(dt2.dot(dt2).mul(-1.0 / (0.7 * 0.7 * 2)))));
       });
       for (let k = 0; k < MAX_IMPULSES; k++) {
         const im = uImpulses.element(k) as unknown as Node<'vec4'>;

@@ -133,8 +133,7 @@ export function createOceanMaterial(
       const r = max(abs(rel.x), abs(rel.y));
       const win = float(1).sub(smoothstep(local.windowInner, float(0.98), r));
       const wk = texture(local.wakeTexture, xz.div(local.domainSize)).level(float(0));
-      // Geometric wake displacement (emphasised so ripples read against the FFT sea).
-      disp.y.addAssign(wk.x.mul(win).mul(2.25));
+      disp.y.addAssign(wk.x.mul(win));
     }
     vUndisplaced.assign(xz);
     vSpacing.assign(effSpacing);
@@ -181,9 +180,8 @@ export function createOceanMaterial(
       const r = max(abs(rel.x), abs(rel.y));
       wakeWin.assign(float(1).sub(smoothstep(local.windowInner, float(0.98), r)));
       const wk = texture(local.wakeTexture, x0.div(local.domainSize));
-      // Match the geometric emphasis so normals stay consistent with displaced vertices.
-      ex.addAssign(wk.y.mul(wakeWin).mul(2.25));
-      ez.addAssign(wk.z.mul(wakeWin).mul(2.25));
+      ex.addAssign(wk.y.mul(wakeWin));
+      ez.addAssign(wk.z.mul(wakeWin));
       wakeEta.assign(wk.x);
       const frel = x0.sub(local.foamDomainCenter).div(local.foamDomainSize.mul(0.5));
       const fr = max(abs(frel.x), abs(frel.y));
@@ -272,10 +270,9 @@ export function createOceanMaterial(
     const foamAlbedo = vec3(0.78, 0.84, 0.87);
     const foamCol = foamAlbedo.mul(uniforms.sunIrr.mul(NdotL.mul(0.75).add(0.25)).mul(sunVisible).add(skyIrr)).div(Math.PI);
     water.assign(mix(water, foamCol, coverage.mul(0.72)));
-    // Wake height cue in shaded mode: slight darkening of troughs / lift of crests so Kelvin arms
-    // remain readable against the FFT sea without switching to debug η.
+    // Subtle wake height cue (kept weak so troughs/crests do not posterise the wake).
     If(wakeWin.greaterThan(0.01), () => {
-      water.mulAssign(wakeEta.mul(wakeWin).mul(0.55).add(1.0));
+      water.mulAssign(wakeEta.mul(wakeWin).mul(0.12).add(1.0));
     });
 
     // Aerial perspective toward the horizon sky radiance in the view direction.

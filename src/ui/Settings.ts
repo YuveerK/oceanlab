@@ -5,7 +5,7 @@
 import { DEFAULT_SEA_STATE, sanitizeSeaState, type SeaState } from '../ocean/Spectrum';
 import { SKY_PRESETS, type SkyParams } from '../rendering/Sky';
 
-export const SETTINGS_VERSION = 2;
+export const SETTINGS_VERSION = 3;
 const KEY = 'oceanlab.settings';
 
 export interface Settings {
@@ -56,7 +56,7 @@ export function defaultSettings(): Settings {
     whitecapThreshold: 0.62,
     whitecapDecayS: 6,
     showGui: true,
-    wake: { mode: 'spectral', damping: 0.008, viscosity: 0.0005, baselineSpeed: 4, baselineDamping: 0.1, coupling: true, clickHead: 0.35 },
+    wake: { mode: 'spectral', damping: 0.015, viscosity: 0.001, baselineSpeed: 4, baselineDamping: 0.1, coupling: true, clickHead: 0.35 },
   };
 }
 

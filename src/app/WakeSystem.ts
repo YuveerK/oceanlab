@@ -180,7 +180,7 @@ export class WakeSystem {
       // hydrodynamic force, so planing (dynamic) lift is carried and plane-fit errors cancel out.
       this.loadVolume += (Math.max(ph.forces.force[1], 0) / (RHO_WATER * GRAVITY) - this.loadVolume) * (1 - Math.exp(-dt / 0.2));
       const geo = this.footprintVolume(t.x, t.y, t.z, R);
-      const scale = geo > 1e-3 ? Math.min(this.loadVolume / geo, 20) : 0;
+      const scale = geo > 1e-3 ? Math.min(this.loadVolume / geo, 8) : 0;
       const ramp = this.enabled ? Math.min(1, this.gainTime / 2) : 0;
       s.uHullGain.value = ramp * scale;
       // Window centre trails the boat along its velocity so most of the domain holds the wake.
@@ -189,7 +189,7 @@ export class WakeSystem {
       const sp = Math.hypot(v.x, v.z);
       // Wave-making strength tracks speed; keeps Kelvin arms alive even when the hydrostatic
       // footprint shrinks under planing (which would otherwise drive uHullGain → 0).
-      s.uWaveMake.value = ramp * Math.min(Math.max((sp - 1.5) / 7, 0), 1);
+      s.uWaveMake.value = ramp * Math.min(Math.max((sp - 2) / 10, 0), 1);
       const lead = Math.min(sp / 8, 1) * 0.22 * s.size;
       const tx = sp > 0.1 ? (-v.x / sp) * lead : 0;
       const tz = sp > 0.1 ? (-v.z / sp) * lead : 0;
