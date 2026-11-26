@@ -41,7 +41,7 @@ export interface LocalFieldInputs {
   /** rgba: (η, ∂η/∂x, ∂η/∂z, ∂η/∂t). */
   wakeTexture: StorageTexture;
   /** rgba: (foam density, churn, current x, current z). */
-  foamTexture: StorageTexture;
+  foamTexture: StorageTexture | Texture;
   domainSize: FloatUniform;
   domainCenter: Vec2Uniform;
   /** Normalised radius (0..1 of half-size) where the blend window starts to fade. */
@@ -174,6 +174,7 @@ export function createOceanMaterial(
     const wakeWin = float(0).toVar();
     const vesselFoam = float(0).toVar();
     const churn = float(0).toVar();
+    const wakeEta = float(0).toVar();
     if (local) {
       const rel = x0.sub(local.domainCenter).div(local.domainSize.mul(0.5));
       const r = max(abs(rel.x), abs(rel.y));
@@ -181,6 +182,7 @@ export function createOceanMaterial(
       const wk = texture(local.wakeTexture, x0.div(local.domainSize));
       ex.addAssign(wk.y.mul(wakeWin));
       ez.addAssign(wk.z.mul(wakeWin));
+      wakeEta.assign(wk.x);
       const frel = x0.sub(local.foamDomainCenter).div(local.foamDomainSize.mul(0.5));
       const fr = max(abs(frel.x), abs(frel.y));
       const fwin = float(1).sub(smoothstep(0.85, 0.98, fr));
@@ -276,6 +278,12 @@ export function createOceanMaterial(
     });
     If(mode.equal(4), () => {
       outCol.assign(vec3(saturate(vHeight.div(uniforms.hsScale).mul(0.5).add(0.5))));
+    });
+    If(mode.equal(5), () => {
+      // Wake perturbation η (red +, blue −; ±0.25 m full scale), dimmed outside the blend window.
+      const v = clamp(wakeEta.mul(4), -1, 1);
+      const dim = wakeWin.mul(0.7).add(0.3);
+      outCol.assign(vec3(max(v, 0), float(0.12), max(v.negate(), 0)).add(0.1).mul(dim));
     });
     If(mode.equal(6), () => {
       outCol.assign(vec3(wakeWin, float(1).sub(wakeWin), min(vSpacing, 1)));

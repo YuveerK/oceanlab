@@ -21,6 +21,7 @@ import { Hud } from '../ui/Hud';
 import { loadSettings, saveSettings, defaultSettings, type Settings } from '../ui/Settings';
 import { CameraRig, type CameraTarget } from './CameraRig';
 import { BoatSystem, initRapier } from './BoatSystem';
+import { WakeSystem } from './WakeSystem';
 import { Input } from './Input';
 
 /** Floating-origin quantum: a multiple of every periodic domain (FFT cascades and local rings). */
@@ -43,6 +44,7 @@ export class App {
   readonly env = new Environment();
   readonly cascades: WaveCascades;
   readonly ocean: OceanSurface;
+  readonly wake: WakeSystem;
   readonly sampler = new WaterSampler();
   readonly rig: CameraRig;
   readonly hud: Hud;
@@ -87,7 +89,9 @@ export class App {
     const app = new App(renderer, container);
     status('Loading physics (Rapier WASM)…');
     await initRapier();
-    app.boat = new BoatSystem(app, null);
+    app.boat = new BoatSystem(app, app.wake.queryInputs);
+    app.wake.attach(app, app.boat);
+    app.applySettings();
     status('Compiling shaders…');
     await app.warmup();
     return app;
@@ -112,7 +116,8 @@ export class App {
 
     this.cascades = new WaveCascades(renderer, this.settings.sea);
     this.sampler.setSpectra(this.cascades.spectra);
-    this.ocean = new OceanSurface(this.cascades, this.env.cubeTarget.texture, null);
+    this.wake = new WakeSystem(renderer, this.settings.sea.depthM);
+    this.ocean = new OceanSurface(this.cascades, this.env.cubeTarget.texture, this.wake.localInputs);
     this.scene.add(this.ocean.mesh);
 
     this.rig = new CameraRig(this.camera, renderer.domElement, this.input);
@@ -260,6 +265,7 @@ export class App {
     this.cascades.setSeaState(sea);
     this.sampler.setSpectra(this.cascades.spectra);
     this.seaSummary = summarizeSeaState(sea);
+    this.wake?.setDepth(sea.depthM);
     const u = this.ocean.handles.uniforms;
     const sv = this.cascades.spectra.map((s) => s.expectedSlopeVarianceX + s.expectedSlopeVarianceZ);
     u.slopeVar.value.set(sv[0] ?? 0, sv[1] ?? 0, sv[2] ?? 0);
@@ -285,6 +291,8 @@ export class App {
     u.sssStrength.value = s.sssStrength;
     this.cascades.setWhitecaps({ threshold: s.whitecapThreshold, rate: 2.5, decayS: s.whitecapDecayS });
     this.renderer.toneMappingExposure = s.exposure;
+    this.wake.apply(s.wake);
+    if (this.boat) this.boat.query.uWakeCoupling.value = s.wake.coupling ? 1 : 0;
     saveSettings(s);
   }
 
@@ -346,6 +354,18 @@ export class App {
       .add(dbg, 'view', DEBUG_MODES as unknown as string[])
       .name('Debug view')
       .onChange((v: string) => (this.ocean.handles.uniforms.debugMode.value = DEBUG_MODES.indexOf(v as (typeof DEBUG_MODES)[number])));
+
+    const wk = gui.addFolder('Wake & interaction');
+    const wakeApply = () => this.applySettings();
+    wk.add(s.wake, 'mode', { 'Spectral linear potential flow (dispersive)': 'spectral', 'Baseline wave equation (non-dispersive)': 'baseline' }).name('Wake solver').onChange(wakeApply);
+    wk.add(s.wake, 'damping', 0, 0.3, 0.005).name('Damping γ (1/s) [physical]').onChange(wakeApply);
+    wk.add(s.wake, 'viscosity', 0, 0.02, 0.0005).name('Eddy viscosity ν (m²/s) [physical]').onChange(wakeApply);
+    wk.add(s.wake, 'baselineSpeed', 0.5, 12, 0.1).name('Baseline c (m/s)').onChange(wakeApply);
+    wk.add(s.wake, 'baselineDamping', 0, 1, 0.01).name('Baseline μ (1/s)').onChange(wakeApply);
+    wk.add(s.wake, 'coupling').name('Boat feels wake').onChange(wakeApply);
+    wk.add(s.wake, 'clickHead', 0, 1.5, 0.05).name('Click impulse head (m)').onChange(wakeApply);
+    wk.add(this.wake, 'enabled').name('Hull forcing on');
+    wk.close();
 
     const sky = gui.addFolder('Sky & sun');
     sky
@@ -451,6 +471,18 @@ export class App {
           break;
         case 'deterministic':
           if (this.boat) this.boat.deterministic = v === '1';
+          break;
+        case 'ripple': {
+          const [x, z] = v.split(',').map(Number);
+          if (Number.isFinite(x) && Number.isFinite(z)) this.wake.addImpulse(x, z);
+          break;
+        }
+        case 'wake':
+          this.wake.enabled = v !== '0';
+          break;
+        case 'wakemode':
+          this.settings.wake.mode = v === 'baseline' ? 'baseline' : 'spectral';
+          this.applySettings();
           break;
         case 'sky-visible':
           this.env.background.visible = v !== '0';

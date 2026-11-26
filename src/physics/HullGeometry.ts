@@ -137,3 +137,15 @@ export function meshVolume(m: PanelMesh): number {
 }
 
 export const HULL_X_RANGE: [number, number] = [X_STERN, X_BOW];
+
+/** Underside height of the hull at local (x, z), or +Infinity outside the planform (mirrored in WakeSolver TSL). */
+export function hullBottomLocal(x: number, z: number): number {
+  const bg = gunwaleHalfBreadth(x);
+  const a = Math.abs(z);
+  if (x <= X_STERN || x >= X_BOW || a >= bg) return Infinity;
+  const yk = keelY(x);
+  const bc = chineHalfBreadth(x);
+  const yc = chineY(x);
+  if (a < bc) return yk + ((yc - yk) * a) / Math.max(bc, 1e-4);
+  return yc + ((sheerY(x) - yc) * (a - bc)) / Math.max(bg - bc, 1e-4);
+}

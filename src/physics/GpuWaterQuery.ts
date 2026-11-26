@@ -32,8 +32,8 @@ export interface WaterQueryResult {
 
 /** Extra wake terms sampled by the query kernel (added in milestone 3). */
 export interface WakeQueryInputs extends LocalFieldInputs {
-  /** Hull pressure head p/(ρg) texture (r channel), same ring mapping as the wake texture. */
-  pressureHeadTexture?: import('three/webgpu').StorageTexture;
+  /** Wake flow texture (ux, uz, hull pressure head P_σ/g, 0), same ring mapping as the wake texture. */
+  flowTexture: import('three/webgpu').StorageTexture;
 }
 
 export class GpuWaterQuery {
@@ -49,6 +49,8 @@ export class GpuWaterQuery {
   completed = 0;
   failed = 0;
   readonly uRenderTime = uniform(0);
+  /** 1 = the boat feels the wake field (own radiated waves, other disturbances); 0 = background only. */
+  readonly uWakeCoupling = uniform(1);
 
   constructor(
     private readonly renderer: WebGPURenderer,
@@ -117,19 +119,20 @@ export class GpuWaterQuery {
         // Wake field lives on the undisplaced grid of the composed surface: η_total = η + w·η_wake.
         const rel = xq.sub(wake.domainCenter).div(wake.domainSize.mul(0.5));
         const r = rel.x.abs().max(rel.y.abs());
-        const win = float(1).sub(r.smoothstep(wake.windowInner, float(0.98)));
+        const win = float(1).sub(r.smoothstep(wake.windowInner, float(0.98))).mul(this.uWakeCoupling);
         const wk = texture(wake.wakeTexture, xq.div(wake.domainSize)).level(float(0));
         wakeEta.assign(wk.x.mul(win));
         eta.addAssign(wakeEta);
         ex.addAssign(wk.y.mul(win));
         ez.addAssign(wk.z.mul(win));
         et.addAssign(wk.w.mul(win));
-        if (wake.pressureHeadTexture) {
-          // Add back the hydrostatic response to the hull's own pressure (see docs/architecture.md):
-          // a floating hull must not lose buoyancy to the depression it creates itself.
-          const ph = texture(wake.pressureHeadTexture, xq.div(wake.domainSize)).level(float(0));
-          eta.addAssign(ph.x.mul(win));
-        }
+        // Add back the hydrostatic response to the hull's own pressure (see docs/architecture.md):
+        // a floating hull must not lose buoyancy to the static depression it creates itself; only
+        // the radiated (dynamic) part of its own wave field acts back on it.
+        const fl = texture(wake.flowTexture, xq.div(wake.domainSize)).level(float(0));
+        eta.addAssign(fl.z.mul(win));
+        ux.addAssign(fl.x.mul(win));
+        uz.addAssign(fl.y.mul(win));
       }
       const a1 = float(1).add(lam.mul(dxx));
       const f1 = float(1).add(lam.mul(dzz));

@@ -17,6 +17,8 @@ test('GPU numerical tests (FFT oracle, solver parity)', async ({ page }) => {
   const res = await page.evaluate(() => window.__oceanlabGpuTests!);
   console.log(`adapter: ${res.adapter}`);
   for (const r of res.results as R[]) console.log(`[${r.status}] ${r.name}: ${r.detail}`);
+  const gallery = page.locator('#gallery');
+  if ((await gallery.locator('figure').count()) > 0) await gallery.screenshot({ path: 'test-results/screens/kelvin.png' });
   if (errors.length) console.log('page errors:\n' + errors.join('\n'));
   const skipped = (res.results as R[]).find((r) => r.status === 'skip');
   test.skip(!!skipped, skipped ? `GPU tests skipped: ${skipped.detail}` : '');

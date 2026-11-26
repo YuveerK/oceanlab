@@ -24,6 +24,21 @@ export interface Settings {
   whitecapThreshold: number;
   whitecapDecayS: number;
   showGui: boolean;
+  wake: WakeSettings;
+}
+
+export interface WakeSettings {
+  mode: 'spectral' | 'baseline';
+  /** Physical: uniform wave damping γ (1/s) and eddy viscosity ν (m²/s) of the dispersive solver. */
+  damping: number;
+  viscosity: number;
+  /** Baseline wave speed c (m/s) and damping μ (1/s). */
+  baselineSpeed: number;
+  baselineDamping: number;
+  /** Whether the boat feels the wake field (its own radiated waves and other disturbances). */
+  coupling: boolean;
+  /** Click impulse pressure head (m). */
+  clickHead: number;
 }
 
 export function defaultSettings(): Settings {
@@ -41,6 +56,7 @@ export function defaultSettings(): Settings {
     whitecapThreshold: 0.55,
     whitecapDecayS: 6,
     showGui: true,
+    wake: { mode: 'spectral', damping: 0.02, viscosity: 0.002, baselineSpeed: 4, baselineDamping: 0.1, coupling: true, clickHead: 0.35 },
   };
 }
 
@@ -71,6 +87,15 @@ export function loadSettings(): Settings {
       whitecapThreshold: num(p.whitecapThreshold, d.whitecapThreshold, 0, 1),
       whitecapDecayS: num(p.whitecapDecayS, d.whitecapDecayS, 0.5, 30),
       showGui: typeof p.showGui === 'boolean' ? p.showGui : d.showGui,
+      wake: {
+        mode: p.wake?.mode === 'baseline' ? 'baseline' : 'spectral',
+        damping: num(p.wake?.damping, d.wake.damping, 0, 1),
+        viscosity: num(p.wake?.viscosity, d.wake.viscosity, 0, 0.05),
+        baselineSpeed: num(p.wake?.baselineSpeed, d.wake.baselineSpeed, 0.5, 20),
+        baselineDamping: num(p.wake?.baselineDamping, d.wake.baselineDamping, 0, 2),
+        coupling: typeof p.wake?.coupling === 'boolean' ? p.wake.coupling : d.wake.coupling,
+        clickHead: num(p.wake?.clickHead, d.wake.clickHead, 0, 2),
+      },
     };
   } catch {
     return d;
