@@ -60,7 +60,7 @@ export const DEFAULT_WAKE: WakeSolverOptions = {
 const mulI = (a: Node<'vec2'>) => vec2(a.y.negate(), a.x);
 
 /** TSL mirror of HullGeometry's analytic hull (local frame, +x bow, +y up, +z starboard). */
-function hullBottomY(lx: Node<'float'>, lz: Node<'float'>): Node<'float'> {
+export function hullBottomY(lx: Node<'float'>, lz: Node<'float'>): Node<'float'> {
   const t = lx.sub(0.3).div(2.7);
   const ell = sqrt(max(float(1).sub(t.mul(t)), 0));
   const yk = select(lx.lessThan(0.8), float(0), lx.sub(0.8).div(2.2).pow(2).mul(0.55));

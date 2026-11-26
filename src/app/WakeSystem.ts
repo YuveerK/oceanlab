@@ -1,10 +1,12 @@
 /**
  * Owns the GPU wake solver and connects it to the app: hull pressure forcing from the physics pose,
- * click impulses, window centre tracking, floating-origin rebase and reset.
+ * click impulses, window centre tracking, floating-origin rebase and reset. Also drives the vessel
+ * foam / propeller wash field, which shares the wake's window centre and hull pose.
  */
-import { DataTexture, FloatType, RGBAFormat, Raycaster, Vector2, Vector3, type WebGPURenderer } from 'three/webgpu';
+import { Raycaster, Vector2, Vector3, type WebGPURenderer } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { DEFAULT_WAKE, MAX_IMPULSES, WakeSolver } from '../wake/WakeSolver';
+import { FoamSolver } from '../foam/FoamSolver';
 import type { LocalFieldInputs } from '../rendering/OceanMaterial';
 import type { WakeQueryInputs } from '../physics/GpuWaterQuery';
 import { makeWaterSample } from '../ocean/WaterSampler';
@@ -25,6 +27,10 @@ interface Impulse {
 
 export class WakeSystem {
   readonly solver: WakeSolver;
+  readonly foam: FoamSolver;
+  /** Foam drift as a fraction of U10 (≈ 3 %, wind-driven surface drift; tunable assumption). */
+  driftFraction = 0.03;
+  private readonly windDrift = new Vector2();
   readonly localInputs: LocalFieldInputs;
   readonly queryInputs: WakeQueryInputs;
   /** Click impulse: pressure head (m), Gaussian σ (m), duration (s). */
@@ -43,16 +49,15 @@ export class WakeSystem {
     this.solver = new WakeSolver(renderer, { ...DEFAULT_WAKE, depth });
     this.solver.clear();
     const s = this.solver;
-    // Vessel foam arrives with M4; until then the material reads an empty foam texture.
-    const emptyFoam = new DataTexture(new Float32Array(4), 1, 1, RGBAFormat, FloatType);
-    emptyFoam.needsUpdate = true;
+    this.foam = new FoamSolver(renderer, s);
+    this.foam.clear();
     this.localInputs = {
       wakeTexture: s.wakeTexture,
-      foamTexture: emptyFoam,
+      foamTexture: this.foam.texture,
       domainSize: uniform(s.size),
       domainCenter: s.uCenter,
       windowInner: s.uWindowInner,
-      foamDomainSize: uniform(s.size),
+      foamDomainSize: uniform(this.foam.size),
       foamDomainCenter: s.uCenter,
     };
     this.queryInputs = { ...this.localInputs, flowTexture: s.flowTexture };
@@ -92,6 +97,7 @@ export class WakeSystem {
 
   reset(): void {
     this.solver.clear();
+    this.foam.clear();
     this.impulses = [];
     this.gainTime = 0;
     this.loadVolume = 0;
@@ -195,5 +201,41 @@ export class WakeSystem {
     s.step(dt);
     for (const im of this.impulses) im.remaining -= dt;
     this.impulses = this.impulses.filter((im) => im.remaining > 0);
+
+    const sea = app.settings.sea;
+    this.windDrift.set(Math.cos(sea.windDirectionRad), Math.sin(sea.windDirectionRad)).multiplyScalar(this.driftFraction * sea.windSpeed10m);
+    this.foam.uDrift.value.copy(this.windDrift);
+    if (boat) this.driveFoam(boat);
+    else this.foam.uJetStrength.value = 0;
+    this.foam.step(dt, app.clock.simTime);
+  }
+
+  /** Propeller disk area for the momentum-theory jet (≈ 14″ propeller). */
+  propDiskArea = Math.PI * 0.178 * 0.178;
+
+  private driveFoam(boat: BoatSystem): void {
+    const ph = boat.physics;
+    const pr = ph.propulsion;
+    const R = ph.state.R;
+    const nv = ph.pointCount - 1;
+    const f = this.foam;
+    f.uPropPos.value.set(ph.points[3 * nv], ph.points[3 * nv + 2]);
+    // Thrust axis in the world (drive rotated by δ about the boat's vertical): local (cos δ, 0, −sin δ).
+    const c = Math.cos(pr.steerAngle);
+    const sn = -Math.sin(pr.steerAngle);
+    let ax = R[0] * c + R[2] * sn;
+    let az = R[6] * c + R[8] * sn;
+    const al = Math.hypot(ax, az) || 1;
+    ax /= al;
+    az /= al;
+    const T = pr.thrust;
+    const sign = T >= 0 ? 1 : -1;
+    f.uJetDir.value.set(-sign * ax, -sign * az);
+    const v = ph.body.linvel();
+    const advance = Math.max(0, sign * (v.x * ax + v.z * az));
+    const dv = -advance + Math.sqrt(advance * advance + (2 * Math.abs(T)) / (RHO_WATER * this.propDiskArea));
+    f.uJetDv.value = dv;
+    f.uJetStrength.value = (Math.abs(T) / pr.params.maxThrustN) * pr.propImmersion;
+    f.uHullSpeed.value = Math.hypot(v.x, v.z);
   }
 }

@@ -20,8 +20,8 @@
  */
 import {
   Fn, abs, clamp, cameraPosition, dot, exp, float, fwidth, instancedBufferAttribute, length, max, min, mix,
-  mx_noise_float, normalize, pmremTexture, positionGeometry, positionWorld, pow, reflect, round, floor, select,
-  smoothstep, sqrt, texture, uniform, varyingProperty, vec3, vec4, fract, If, saturate, int,
+  mx_noise_float, mx_worley_noise_vec2, normalize, pmremTexture, positionGeometry, positionWorld, pow, reflect, round, floor, select,
+  smoothstep, sqrt, texture, uniform, varyingProperty, vec2, vec3, vec4, fract, If, saturate, int,
 } from 'three/tsl';
 import { Color, InstancedBufferAttribute, MeshBasicNodeMaterial, Vector2, Vector3, type Node, type CubeTexture, type StorageTexture, type Texture } from 'three/webgpu';
 import type { WaveCascades } from '../ocean/WaveCascades';
@@ -235,7 +235,9 @@ export function createOceanMaterial(
 
     // Water body
     const aAbs = uniforms.absorption;
-    const bb = uniforms.backscatter;
+    // Entrained bubbles (propeller churn) raise backscatter strongly and nearly spectrally flat,
+    // which is why aerated water reads as milky turquoise rather than opaque white.
+    const bb = uniforms.backscatter.add(vec3(0.16, 0.17, 0.18).mul(churn.mul(churn).mul(0.7).add(churn.mul(0.3))));
     const Rw = bb.mul(0.33).div(aAbs.add(bb));
     const Ed = skyIrr.add(uniforms.sunIrr.mul(max(L.y, 0)));
     const upwell = Rw.mul(Ed).div(Math.PI).mul(0.54);
@@ -250,11 +252,24 @@ export function createOceanMaterial(
     const water = skyRefl.rgb.mul(fres).add(spec).add(body).toVar();
 
     // Foam (whitecaps + vessel foam), noise only modulates the physical density field.
+    // Lacy structure: bubbles gather on cell boundaries (Worley F2 − F1 edges) at two scales plus a
+    // patchy fBm; the density field decides how much of that structure is covered. Beyond the
+    // footprint where the lace is resolved, coverage tends to its expected value (the density).
     const noiseA = mx_noise_float(vec3(x0.mul(0.9), 0.0)).mul(0.5).add(0.5);
     const noiseB = mx_noise_float(vec3(x0.mul(3.7), 1.7)).mul(0.5).add(0.5);
     const tex = noiseA.mul(0.6).add(noiseB.mul(0.4));
-    const foamDensity = saturate(whitecap.mul(uniforms.foamStrength).add(vesselFoam));
-    const coverage = saturate(smoothstep(tex.mul(0.6), tex.mul(0.6).add(0.45), foamDensity).add(churn.mul(0.5)));
+    const warp = vec2(mx_noise_float(vec3(x0.mul(0.35), 3.1)), mx_noise_float(vec3(x0.mul(0.35), 8.7))).mul(1.3);
+    const wc = mx_worley_noise_vec2(x0.mul(1.1).add(warp));
+    const wf = mx_worley_noise_vec2(x0.mul(3.3).add(warp.mul(2.0)).add(17.3));
+    const edgeC = float(1).sub(smoothstep(0.0, 0.12, wc.y.sub(wc.x)));
+    const edgeF = float(1).sub(smoothstep(0.0, 0.1, wf.y.sub(wf.x)));
+    const lace = max(edgeC.mul(0.6), edgeF.mul(0.45)).mul(noiseB.mul(0.4).add(0.6));
+    const pattern = saturate(lace.add(tex.mul(0.5)).sub(0.15));
+    const foamDensity = saturate(whitecap.mul(uniforms.foamStrength).add(vesselFoam).add(churn.mul(0.45)));
+    const thr = float(1).sub(foamDensity.mul(1.15));
+    const laceCov = smoothstep(thr, thr.add(0.28), pattern);
+    const resolved = float(1).sub(smoothstep(0.15, 0.6, footprint.mul(1.4)));
+    const coverage = saturate(mix(foamDensity, laceCov, resolved));
     const foamAlbedo = vec3(0.82, 0.86, 0.88);
     const foamCol = foamAlbedo.mul(uniforms.sunIrr.mul(NdotL.mul(0.8).add(0.2)).mul(sunVisible).add(skyIrr)).div(Math.PI);
     water.assign(mix(water, foamCol, coverage.mul(0.92)));
