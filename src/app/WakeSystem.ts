@@ -38,6 +38,8 @@ export class WakeSystem {
   clickSigma = 0.9;
   clickDuration = 0.12;
   enabled = true;
+  /** Called when an impulse is added (e.g. to emit a splash). */
+  onImpulse: ((x: number, z: number) => void) | null = null;
   private impulses: Impulse[] = [];
   private gainTime = 0;
   /** Smoothed hull vertical force expressed as an equivalent displaced volume F_y/(ρg), m³. */
@@ -156,6 +158,7 @@ export class WakeSystem {
   addImpulse(x: number, z: number, head = this.clickHead, sigma = this.clickSigma): void {
     if (this.impulses.length >= MAX_IMPULSES) this.impulses.shift();
     this.impulses.push({ x, z, head, sigma, remaining: this.clickDuration });
+    this.onImpulse?.(x, z);
   }
 
   private step(app: App, boat: BoatSystem | null, dt: number): void {

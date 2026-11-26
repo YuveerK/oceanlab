@@ -111,8 +111,14 @@ export class Environment {
       s.sunPosition.value.copy(this.sunDirection);
     }
     sunIrradiance(this.sunDirection, p, this.sunIrradiance);
+    // Rough CPU estimate of diffuse sky irradiance for particles (the water uses the PMREM instead):
+    // a bluish fraction of the direct beam, larger under cloud cover.
+    const f = (0.22 + 0.5 * p.cloudCoverage) * Math.max(this.sunDirection.y, 0.06);
+    this.skyIrradianceEstimate.setRGB(0.62 * f, 0.8 * f, 1.15 * f).multiply(this.sunIrradiance);
     this.dirty = true;
   }
+
+  readonly skyIrradianceEstimate = new Color(0.2, 0.25, 0.3);
 
   /** Re-render the reflection cube when parameters changed, and periodically for drifting clouds. */
   update(renderer: WebGPURenderer, dt: number): void {

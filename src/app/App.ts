@@ -22,6 +22,7 @@ import { loadSettings, saveSettings, defaultSettings, type Settings } from '../u
 import { CameraRig, type CameraTarget } from './CameraRig';
 import { BoatSystem, initRapier } from './BoatSystem';
 import { WakeSystem } from './WakeSystem';
+import { SprayDriver } from './SprayDriver';
 import { Input } from './Input';
 
 /** Floating-origin quantum: a multiple of every periodic domain (FFT cascades and local rings). */
@@ -50,6 +51,7 @@ export class App {
   readonly hud: Hud;
   gui: GUI | null = null;
   boat: BoatSystem | null = null;
+  spray: SprayDriver | null = null;
   settings: Settings;
   /** World position of the scene origin (scene = world − origin). */
   readonly origin = new Vector3();
@@ -91,6 +93,7 @@ export class App {
     await initRapier();
     app.boat = new BoatSystem(app, app.wake.queryInputs);
     app.wake.attach(app, app.boat);
+    app.spray = new SprayDriver(app, app.boat);
     app.applySettings();
     status('Compiling shaders…');
     await app.warmup();
