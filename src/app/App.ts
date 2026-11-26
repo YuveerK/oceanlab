@@ -20,6 +20,7 @@ import { SEA_STATES } from '../presets/SeaStates';
 import { Hud } from '../ui/Hud';
 import { loadSettings, saveSettings, defaultSettings, type Settings } from '../ui/Settings';
 import { CameraRig, type CameraTarget } from './CameraRig';
+import { BoatSystem, initRapier } from './BoatSystem';
 import { Input } from './Input';
 
 /** Floating-origin quantum: a multiple of every periodic domain (FFT cascades and local rings). */
@@ -46,6 +47,7 @@ export class App {
   readonly rig: CameraRig;
   readonly hud: Hud;
   gui: GUI | null = null;
+  boat: BoatSystem | null = null;
   settings: Settings;
   /** World position of the scene origin (scene = world − origin). */
   readonly origin = new Vector3();
@@ -83,6 +85,9 @@ export class App {
     if (caps.problems.length) console.warn('[OceanLab] capability warnings:', caps.problems);
     status('Building ocean spectrum and GPU pipelines…');
     const app = new App(renderer, container);
+    status('Loading physics (Rapier WASM)…');
+    await initRapier();
+    app.boat = new BoatSystem(app, null);
     status('Compiling shaders…');
     await app.warmup();
     return app;
@@ -102,6 +107,8 @@ export class App {
 
     this.scene.add(this.env.background);
     this.env.setParams(this.settings.sky);
+    // Image-based lighting for the boat from the same sky that the water reflects.
+    this.scene.environment = this.env.cubeTarget.texture;
 
     this.cascades = new WaveCascades(renderer, this.settings.sea);
     this.sampler.setSpectra(this.cascades.spectra);
@@ -138,8 +145,9 @@ export class App {
     return this.sampler.sample(x + this.origin.x, z + this.origin.z, this.renderTime, this.sampleTmp).height;
   }
 
+  /** Render time lags the newest physics state by (1 − α) steps so poses can be interpolated. */
   get renderTime(): number {
-    return this.clock.simTime + this.clock.alpha * this.clock.step;
+    return Math.max(0, this.clock.simTime - (1 - this.clock.alpha) * this.clock.step);
   }
 
   private readonly onResize = () => {
@@ -430,6 +438,20 @@ export class App {
           this.rig.holdUserView();
           break;
         }
+        case 'throttle':
+        case 'steer':
+          if (this.boat) {
+            this.boat.scripted ??= { lever: 0, steer: 0 };
+            if (k === 'throttle') this.boat.scripted.lever = Number(v);
+            else this.boat.scripted.steer = Number(v);
+          }
+          break;
+        case 'manual':
+          if (this.boat) this.boat.scripted = null;
+          break;
+        case 'deterministic':
+          if (this.boat) this.boat.deterministic = v === '1';
+          break;
         case 'sky-visible':
           this.env.background.visible = v !== '0';
           break;
