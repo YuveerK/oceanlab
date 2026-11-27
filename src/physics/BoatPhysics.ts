@@ -33,6 +33,20 @@ export interface BoatConfig {
   airDragArea: number;
   /** Empirical roll damping c0 (N·m·s) + c1·U (N·m·s per m/s). */
   rollDamping: [number, number];
+  /**
+   * Empirical yaw (cross-flow) damping c0 (N·m·s) + c1·U, scaled by wetted fraction. The quadratic
+   * panel pressure gives almost no yaw resistance at low speed, so hard-over S-turns spun the hull
+   * at > 2 rad/s and stopped it; real hulls have linear yaw damping N_r from added mass and viscous
+   * cross-flow. Chosen so full helm at full thrust settles near 0.6 rad/s at low speed.
+   */
+  yawDamping: [number, number];
+  /**
+   * Hull-scale wave filter: fraction of the sub-hull-length residual (height, water velocity) kept
+   * after fitting a smooth field across the hull. 1 = raw per-vertex samples. See smoothWater().
+   */
+  waveDetail: [number, number];
+  /** Include the longitudinal curvature term (x²) in the hull-scale fit. */
+  waveFitCurvature: boolean;
 }
 
 export const DEFAULT_BOAT: BoatConfig = {
@@ -47,6 +61,9 @@ export const DEFAULT_BOAT: BoatConfig = {
   substeps: 2,
   airDragArea: 0.7 * 2.4,
   rollDamping: [2500, 700],
+  yawDamping: [9000, 0],
+  waveDetail: [0.1, 0.05],
+  waveFitCurvature: false,
 };
 
 export class BoatPhysics {
@@ -73,6 +90,11 @@ export class BoatPhysics {
   readonly lastForce: [number, number, number] = [0, 0, 0];
   propDepth = 0;
   time = 0;
+  /**
+   * Smooth water plane under the boat origin from the last hull fit (world): height, ∂η/∂x, ∂η/∂z.
+   * Used by the wake/foam sources so they agree with the surface the hull actually rides on.
+   */
+  readonly waterPlane: [number, number, number] = [0, 0, 0];
 
   constructor(
     R: Rapier,
@@ -103,6 +125,9 @@ export class BoatPhysics {
   }
 
   reset(x: number, z: number, heading: number): void {
+    this.time = 0;
+    this.body.resetForces(true);
+    this.body.resetTorques(true);
     this.body.setTranslation({ x, y: -0.3, z }, true);
     const h = -heading / 2; // heading measured from +x toward +z = rotation about −y
     this.body.setRotation({ x: 0, y: Math.sin(h), z: 0, w: Math.cos(h) }, true);
@@ -147,28 +172,96 @@ export class BoatPhysics {
   }
 
   step(dt: number, controls: ControlInput): void {
-    this.propulsion.updateControls(controls, dt);
+    if (dt <= 0) return;
+    // Include external pose/velocity changes before evaluating the first force.
+    this.readState();
+    // Water-relative speed along the bow, for the brake-to-stop assist.
+    const R0 = this.state.R;
+    const lv = this.state.linvel;
+    const speedAhead = R0[0] * lv[0] + R0[3] * lv[1] + R0[6] * lv[2];
+    this.propulsion.updateControls({ ...controls, speedAhead: controls.speedAhead ?? speedAhead }, dt);
     const sub = this.config.substeps;
     const h = dt / sub;
+    this.world.timestep = h;
     for (let k = 0; k < sub; k++) {
-      this.time += h;
       this.water.sample(this.points, this.pointCount, this.time, this.waterHeight, this.waterVelocity);
+      this.smoothWater();
       const f = computeHullForces(this.mesh.indices, this.hullVerts, { height: this.waterHeight, velocity: this.waterVelocity }, this.state, this.config.hydro, this.forces);
       const F = [f.force[0], f.force[1], f.force[2]];
       const T = [f.torque[0], f.torque[1], f.torque[2]];
       this.addDrive(F, T);
       this.addAirDrag(F);
       this.addRollDamping(T, f.wettedArea);
+      this.addYawDamping(T, f.wettedArea);
+      this.lastForce[0] = F[0];
+      this.lastForce[1] = F[1];
+      this.lastForce[2] = F[2];
       this.body.resetForces(true);
       this.body.resetTorques(true);
       this.body.addForce({ x: F[0], y: F[1], z: F[2] }, true);
       this.body.addTorque({ x: T[0], y: T[1], z: T[2] }, true);
-      this.lastForce[0] = F[0];
-      this.lastForce[1] = F[1];
-      this.lastForce[2] = F[2];
       this.world.step();
+      this.time += h;
       this.readState();
     }
+  }
+
+  /**
+   * Hull-scale wave filter (EMPIRICAL). At planing speed the hull rides only ~0.1 m deep, so raw
+   * per-vertex samples let every short wave dewet and re-wet panels and swing the orbital vertical
+   * velocity by more than U·trim, which makes the quasi-static panel model hop out of the water in
+   * light chop. A real hull integrates pressure over its wetted length and its added mass resists
+   * fast heave, so waves shorter than the hull largely average out. We fit a plane (optionally
+   * + x² along the boat) to the hull samples by least squares and, at planing speed, keep only
+   * `waveDetail` of the residual; below ~3 m/s the raw samples are used. The propeller sample
+   * (last point) stays raw. tests/unit/zz-hop: airborne fraction at 35 kn, gentle sea 7 % → 0 %.
+   */
+  private smoothWater(): void {
+    // Full raw samples at low speed (bobbing and rocking in chop unchanged); filtered when planing.
+    const [dh, dv] = this.config.waveDetail;
+    const v = this.state.linvel;
+    const x = Math.min(Math.max((Math.hypot(v[0], v[2]) - 3) / 7, 0), 1);
+    const plane = x * x * (3 - 2 * x);
+    const kh = 1 + (dh - 1) * plane;
+    const kv = 1 + (dv - 1) * plane;
+    const curv = this.config.waveFitCurvature;
+    const nv = this.pointCount - 1;
+    const R = this.state.R;
+    const [px, , pz] = this.state.pos;
+    const P = this.points;
+    const H = this.waterHeight;
+    const U = this.waterVelocity;
+    // Normal equations A c = b for 4 basis functions and 4 right-hand sides (h, ux, uy, uz).
+    const A = new Float64Array(16);
+    const B = new Float64Array(16);
+    const phi = [0, 0, 0, 0];
+    for (let i = 0; i < nv; i++) {
+      const dx = P[3 * i] - px;
+      const dz = P[3 * i + 2] - pz;
+      const lx = R[0] * dx + R[6] * dz;
+      const lz = R[2] * dx + R[8] * dz;
+      phi[0] = 1; phi[1] = lx; phi[2] = lz; phi[3] = curv ? lx * lx : 0;
+      const rhs = [H[i], U[3 * i], U[3 * i + 1], U[3 * i + 2]];
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) A[4 * r + c] += phi[r] * phi[c];
+        for (let k = 0; k < 4; k++) B[4 * r + k] += phi[r] * rhs[k];
+      }
+    }
+    if (!curv) A[15] = 1;
+    if (!solve4(A, B)) return;
+    for (let i = 0; i < nv; i++) {
+      const dx = P[3 * i] - px;
+      const dz = P[3 * i + 2] - pz;
+      const lx = R[0] * dx + R[6] * dz;
+      const lz = R[2] * dx + R[8] * dz;
+      const fit = (k: number) => B[k] + B[4 + k] * lx + B[8 + k] * lz + B[12 + k] * lx * lx;
+      H[i] = fit(0) + kh * (H[i] - fit(0));
+      for (let j = 0; j < 3; j++) U[3 * i + j] = fit(j + 1) + kv * (U[3 * i + j] - fit(j + 1));
+    }
+    // World-frame plane at the boat origin: ∇η = c_x·(boat x axis) + c_z·(boat z axis).
+    this.waterPlane[0] = B[0];
+    this.waterPlane[1] = B[4] * R[0] + B[8] * R[2];
+    this.waterPlane[2] = B[4] * R[6] + B[8] * R[8];
   }
 
   /** Time origin for water sampling (simulation time at the start of the next step). */
@@ -240,6 +333,19 @@ export class BoatPhysics {
     T[2] -= c * p * az;
   }
 
+  /** EMPIRICAL yaw damping about the boat's vertical axis (see BoatConfig.yawDamping). */
+  private addYawDamping(T: number[], wettedArea: number): void {
+    const R = this.state.R;
+    const ax = R[1], ay = R[4], az = R[7]; // boat y axis in world
+    const w = this.state.angvel;
+    const r = w[0] * ax + w[1] * ay + w[2] * az;
+    const wet = Math.min(1, wettedArea / 6);
+    const c = (this.config.yawDamping[0] + this.config.yawDamping[1] * this.speed) * wet;
+    T[0] -= c * r * ax;
+    T[1] -= c * r * ay;
+    T[2] -= c * r * az;
+  }
+
   private addAirDrag(F: number[]): void {
     const v = this.state.linvel;
     const sp = Math.hypot(v[0], v[2]);
@@ -270,4 +376,32 @@ export class BoatPhysics {
   dispose(): void {
     this.world.free();
   }
+}
+
+/** Solve A X = B in place (A 4×4, B 4×4 column-blocks, row-major); X is written to B. Partial pivoting. */
+function solve4(A: Float64Array, B: Float64Array): boolean {
+  for (let c = 0; c < 4; c++) {
+    let piv = c;
+    for (let r = c + 1; r < 4; r++) if (Math.abs(A[4 * r + c]) > Math.abs(A[4 * piv + c])) piv = r;
+    if (Math.abs(A[4 * piv + c]) < 1e-9) return false;
+    if (piv !== c) {
+      for (let k = 0; k < 4; k++) {
+        [A[4 * c + k], A[4 * piv + k]] = [A[4 * piv + k], A[4 * c + k]];
+        [B[4 * c + k], B[4 * piv + k]] = [B[4 * piv + k], B[4 * c + k]];
+      }
+    }
+    for (let r = 0; r < 4; r++) {
+      if (r === c) continue;
+      const f = A[4 * r + c] / A[4 * c + c];
+      for (let k = 0; k < 4; k++) {
+        A[4 * r + k] -= f * A[4 * c + k];
+        B[4 * r + k] -= f * B[4 * c + k];
+      }
+    }
+  }
+  for (let r = 0; r < 4; r++) {
+    const d = A[4 * r + r];
+    for (let k = 0; k < 4; k++) B[4 * r + k] /= d;
+  }
+  return true;
 }

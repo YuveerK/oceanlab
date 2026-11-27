@@ -4,10 +4,11 @@
  * All coordinates are scene coordinates (world minus floating origin; the origin is a multiple of
  * every periodic domain so texture lookups stay seamless across rebases).
  */
-import { Box3, BufferAttribute, Frustum, InstancedBufferGeometry, Matrix4, Mesh, Vector3, type Camera, type CubeTexture, type Texture } from 'three/webgpu';
+import { Box3, BufferAttribute, Frustum, InstancedBufferGeometry, Matrix4, Mesh, Object3D, Vector3, type Camera, type CubeTexture, type Texture } from 'three/webgpu';
+import { reflector } from 'three/tsl';
 import { CdlodSelector, DEFAULT_CDLOD, type CdlodParams } from '../ocean/CdlodSelector';
 import type { WaveCascades } from '../ocean/WaveCascades';
-import { createOceanMaterial, type LocalFieldInputs, type OceanMaterialHandles } from './OceanMaterial';
+import { createOceanMaterial, type LocalFieldInputs, type OceanMaterialHandles, type OceanRenderOptions } from './OceanMaterial';
 
 export const GRID_CELLS = 32;
 const MAX_INSTANCES = 2048;
@@ -50,6 +51,7 @@ export class OceanSurface {
   readonly mesh: Mesh;
   readonly selector: CdlodSelector;
   readonly handles: OceanMaterialHandles;
+  readonly reflection: ReturnType<typeof reflector>;
   private readonly geometry: InstancedBufferGeometry;
   private readonly frustum = new Frustum();
   private readonly projView = new Matrix4();
@@ -59,17 +61,28 @@ export class OceanSurface {
   nodeCount = 0;
   overflow = false;
 
+  /** Planar reflection plane (mean sea level, normal +Y); added to the scene by the app. */
+  readonly reflectionTarget = new Object3D();
+
   constructor(cascades: WaveCascades, env: CubeTexture | Texture, local: LocalFieldInputs | null, params: CdlodParams = DEFAULT_CDLOD) {
     this.selector = new CdlodSelector(params);
     this.geometry = makeGrid(GRID_CELLS);
-    this.handles = createOceanMaterial(cascades, env, GRID_CELLS, MAX_INSTANCES, local);
+    this.reflectionTarget.rotation.x = -Math.PI / 2;
+    this.reflectionTarget.name = 'oceanReflectionPlane';
+    // Half-resolution planar reflection; its virtual camera only sees layer 0 (boat), see App.
+    this.reflection = reflector({ target: this.reflectionTarget, resolutionScale: 0.5, bounces: false });
+    this.handles = createOceanMaterial(cascades, env, GRID_CELLS, MAX_INSTANCES, local, {
+      reflection: this.reflection as unknown as OceanRenderOptions['reflection'],
+      refraction: true,
+    });
     this.geometry.setAttribute('instA', this.handles.instanceA);
     this.geometry.setAttribute('instB', this.handles.instanceB);
     this.handles.uniforms.maxAmplitude.value = params.maxAmplitude;
     this.mesh = new Mesh(this.geometry, this.handles.material);
     this.mesh.frustumCulled = false;
     this.mesh.name = 'OceanSurface';
-    this.mesh.renderOrder = -1;
+    // Drawn after the boat (renderOrder 0) so the refraction pass sees the submerged hull.
+    this.mesh.renderOrder = 1;
   }
 
   update(camera: Camera): void {

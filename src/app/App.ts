@@ -5,20 +5,21 @@
  *   input → N fixed steps (physics, interaction sources, local solvers) → evolve global FFT at the
  *   render time → sky/PMREM refresh (rare) → CDLOD selection → render → HUD.
  */
-import { ACESFilmicToneMapping, PerspectiveCamera, Scene, Vector3, WebGPURenderer } from 'three/webgpu';
+import { ACESFilmicToneMapping, AgXToneMapping, NeutralToneMapping, PerspectiveCamera, Scene, Vector3, WebGPURenderer, type Camera } from 'three/webgpu';
 import GUI from 'lil-gui';
 import { FixedClock } from '../core/FixedClock';
 import { diagnoseDeviceCreation, probeWebGPU, type CapabilityReport } from '../core/Capabilities';
 import { WaveCascades } from '../ocean/WaveCascades';
 import { WaterSampler, makeWaterSample } from '../ocean/WaterSampler';
-import { summarizeSeaState, type SeaState } from '../ocean/Spectrum';
+import { coxMunkMss, summarizeSeaState, type SeaState } from '../ocean/Spectrum';
 import { Environment, SKY_PRESETS } from '../rendering/Sky';
 import { OceanSurface } from '../rendering/OceanSurface';
 import { DEBUG_MODES } from '../rendering/OceanMaterial';
+import { MirrorCamera } from '../rendering/MirrorCamera';
 import { WATER_OPTICS } from '../presets/WaterOptics';
 import { SEA_STATES } from '../presets/SeaStates';
 import { Hud } from '../ui/Hud';
-import { loadSettings, saveSettings, defaultSettings, type Settings } from '../ui/Settings';
+import { loadSettings, saveSettings, defaultSettings, QUALITY_LEVELS, type Settings } from '../ui/Settings';
 import { CameraRig, type CameraTarget } from './CameraRig';
 import { BoatSystem, initRapier } from './BoatSystem';
 import { WakeSystem } from './WakeSystem';
@@ -35,7 +36,21 @@ export class CapabilityError extends Error {
   }
 }
 
-const QUALITY_PIXEL_RATIO = { low: 0.75, medium: 1.0, high: 1.5 } as const;
+/**
+ * Quality presets. Pixel ratio is capped by the device ratio. The nested 0.125 m near-field wake
+ * costs ≈ 2–3 ms/frame (measured, see docs/performance.md) and is dropped on 'low'; 'ultra' is the
+ * 4K-class preset (full device ratio up to 2).
+ */
+/** Tone-mapping operators (applied once, by the renderer's output pass, to every material). */
+const TONE_MAPPINGS = { agx: AgXToneMapping, aces: ACESFilmicToneMapping, neutral: NeutralToneMapping } as const;
+
+const QUALITY = {
+  low: { pixelRatio: 0.75, nearField: false, farWake: false, spray: 0.5 },
+  medium: { pixelRatio: 1.0, nearField: true, farWake: true, spray: 0.75 },
+  high: { pixelRatio: 1.5, nearField: true, farWake: true, spray: 1 },
+  ultra: { pixelRatio: 2.0, nearField: true, farWake: true, spray: 1 },
+} as const;
+const QUALITY_PIXEL_RATIO = { low: QUALITY.low.pixelRatio, medium: QUALITY.medium.pixelRatio, high: QUALITY.high.pixelRatio, ultra: QUALITY.ultra.pixelRatio } as const;
 
 export class App {
   readonly renderer: WebGPURenderer;
@@ -85,7 +100,22 @@ export class App {
     }
     const q = new URLSearchParams(location.search);
     const trackTimestamp = q.has('gputime') || q.has('bench');
-    const renderer = new WebGPURenderer({ antialias: true, reversedDepthBuffer: true, powerPreference: 'high-performance', trackTimestamp });
+    // The ocean fragment shader samples ~24 textures (4 cascades × 3, three wake layers, foam state,
+    // history, environment, reflection, scene colour/depth) and the MacCormack foam kernel binds 10
+    // storage buffers — above WebGPU's default per-stage limits (16 / 8). Request what the adapter
+    // offers, up to what is needed (the request fails if the adapter cannot provide it).
+    const requiredLimits: Record<string, number> = {};
+    try {
+      const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+      if (adapter) {
+        requiredLimits.maxSampledTexturesPerShaderStage = Math.min(adapter.limits.maxSampledTexturesPerShaderStage, 32);
+        requiredLimits.maxStorageBuffersPerShaderStage = Math.min(adapter.limits.maxStorageBuffersPerShaderStage, 12);
+        requiredLimits.maxStorageTexturesPerShaderStage = Math.min(adapter.limits.maxStorageTexturesPerShaderStage, 8);
+      }
+    } catch {
+      /* fall back to defaults; CapabilityError reporting below covers missing WebGPU */
+    }
+    const renderer = new WebGPURenderer({ antialias: !q.has('noaa'), reversedDepthBuffer: !q.has('noreversed'), powerPreference: 'high-performance', trackTimestamp, requiredLimits });
     status('Creating GPU device…');
     await renderer.init();
     if (!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend) {
@@ -108,6 +138,7 @@ export class App {
     app.spray = new SprayDriver(app, app.boat);
     app.bench = new BenchmarkRunner(app);
     app.applySettings();
+    app.applyQuality();
     status('Compiling shaders…');
     await app.warmup();
     return app;
@@ -117,8 +148,7 @@ export class App {
     this.renderer = renderer;
     this.settings = loadSettings();
     container.appendChild(renderer.domElement);
-    renderer.toneMapping = ACESFilmicToneMapping;
-    renderer.toneMappingExposure = this.settings.exposure;
+    renderer.toneMapping = TONE_MAPPINGS[this.settings.toneMapping];
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, QUALITY_PIXEL_RATIO[this.settings.quality]));
     renderer.setSize(container.clientWidth, container.clientHeight);
 
@@ -134,6 +164,16 @@ export class App {
     this.sampler.setSpectra(this.cascades.spectra);
     this.wake = new WakeSystem(renderer, this.settings.sea.depthM);
     this.ocean = new OceanSurface(this.cascades, this.env.cubeTarget.texture, this.wake.localInputs);
+    // Layers: 0 = objects the planar water reflection shows (boat), 1 = everything else the main
+    // camera sees but the reflection must not (sky dome — reflected via the environment map — and
+    // spray). The reflector's virtual camera is pre-seeded with layer 0 only.
+    this.env.background.layers.set(1);
+    this.camera.layers.enable(1);
+    this.scene.add(this.ocean.reflectionTarget);
+    const mirrorCam = new MirrorCamera(this.camera, renderer.reversedDepthBuffer === true);
+    mirrorCam.layers.set(0);
+    this.mirrorCamera = mirrorCam;
+    (this.ocean.reflection.reflector as unknown as { virtualCameras: WeakMap<object, object> }).virtualCameras.set(this.camera, mirrorCam);
     this.scene.add(this.ocean.mesh);
 
     this.rig = new CameraRig(this.camera, renderer.domElement, this.input);
@@ -199,6 +239,7 @@ export class App {
   private readonly frame = () => {
     const now = performance.now();
     const realDt = (now - this.lastFrame) / 1000;
+    this.realDt = realDt;
     this.lastFrame = now;
     const cpu0 = performance.now();
     this.handleKeys();
@@ -207,14 +248,22 @@ export class App {
     for (let s = 0; s < steps; s++) {
       for (const h of this.stepHooks) h(this.clock.step, this.clock.simTime);
       this.clock.tick();
+      if (this.stopAtStep > 0 && this.clock.stepIndex >= this.stopAtStep) {
+        // Deterministic capture: pause exactly at the requested step.
+        this.clock.paused = true;
+        this.stopAtStep = 0;
+        break;
+      }
     }
     const frameDt = this.clock.paused ? 0 : steps * this.clock.step;
     this.cascades.update(this.renderTime, Math.max(frameDt, 0));
     for (const h of this.frameHooks) h(frameDt);
     this.maybeRebase();
 
-    this.rig.update(Math.min(realDt, 0.1), this.target);
-    this.env.update(this.renderer, realDt);
+    // In lockstep the camera and sky follow simulation time, so captures are frame-exact.
+    const visualDt = this.clock.lockstep ? frameDt : realDt;
+    this.rig.update(Math.min(visualDt, 0.1), this.target);
+    this.env.update(this.renderer, visualDt);
     const u = this.ocean.handles.uniforms;
     u.sunDir.value.copy(this.env.sunDirection);
     u.sunIrr.value.copy(this.env.sunIrradiance);
@@ -222,7 +271,7 @@ export class App {
     this.input.endFrame();
     this.cpuMs = performance.now() - cpu0;
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.renderEnabled) this.renderer.render(this.scene, this.camera);
     this.updateStats(realDt);
     this.bench?.record(realDt * 1000, this.cpuMs);
     if (this.trackGpuTime) this.resolveGpuTime();
@@ -261,7 +310,63 @@ export class App {
     for (const h of this.rebaseHooks) h(dx, dz);
   }
 
+  /**
+   * Estimated GPU memory of the simulation's own buffers and textures (MB), from their known
+   * sizes: cascades (h0, spectra ping-pong, foam, 3 half-float textures each), both wake solvers
+   * (state + 2-field forward and 4-field inverse FFT ping-pong + 2 textures), the foam solver
+   * (2 ping-pong states + deposit + 2 textures) and the spray pool. Excludes the mesh, PMREM,
+   * swap chain and driver overhead, so it is a floor, not a total.
+   */
+  gpuMemoryMB(): number {
+    const c = this.cascades;
+    const cnn = c.n * c.n * c.cascades.length;
+    let bytes = cnn * (16 + 2 * 6 * 8 + 4 + 3 * 8);
+    const solver = (n: number) => n * n * (8 + 2 * 16 + 2 * 32 + 2 * 8);
+    bytes += solver(this.wake.solver.n) + solver(this.wake.near.n) + solver(this.wake.coarse.n);
+    // Foam: F, G, H ping-pong + MacCormack predictor (2) + velocity = 9 vec4 buffers, deposit,
+    // 3 half-float textures; far history: 2 vec4 buffers + 1 texture.
+    const fn = this.wake.foam.n * this.wake.foam.n;
+    bytes += fn * (9 * 16 + 4 + 3 * 8);
+    const hn = this.wake.history.n * this.wake.history.n;
+    bytes += hn * (2 * 16 + 8);
+    if (this.spray) bytes += this.spray.spray.capacity * 3 * 16;
+    return bytes / (1024 * 1024);
+  }
+
+  /** Apply the current quality preset (pixel ratio, near-field wake, spray rate). */
+  applyQuality(): void {
+    const q = QUALITY[this.settings.quality];
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatio));
+    this.wake.nearEnabled = q.nearField;
+    this.wake.coarseEnabled = q.farWake;
+    if (this.spray) this.spray.rateScale = q.spray;
+    this.onResize();
+  }
+
+  private slowTime = 0;
+  private fastTime = 0;
+  /**
+   * Adaptive quality: one preset down after 3 s above 18 ms/frame, one up after 8 s below 11 ms
+   * (hysteresis so it does not oscillate). Uses the smoothed wall-clock frame time.
+   */
+  private adaptQuality(realDt: number): void {
+    if (!this.settings.autoQuality) return;
+    const i = QUALITY_LEVELS.indexOf(this.settings.quality);
+    this.slowTime = this.frameMs > 18 ? this.slowTime + realDt : 0;
+    this.fastTime = this.frameMs < 11 ? this.fastTime + realDt : 0;
+    if (this.slowTime > 3 && i > 0) {
+      this.settings.quality = QUALITY_LEVELS[i - 1];
+      this.slowTime = 0;
+      this.applyQuality();
+    } else if (this.fastTime > 8 && i < QUALITY_LEVELS.length - 1) {
+      this.settings.quality = QUALITY_LEVELS[i + 1];
+      this.fastTime = 0;
+      this.applyQuality();
+    }
+  }
+
   private updateStats(realDt: number): void {
+    this.adaptQuality(realDt);
     this.fpsAcc += realDt;
     this.fpsFrames++;
     this.frameMs = this.frameMs * 0.9 + realDt * 1000 * 0.1;
@@ -281,6 +386,8 @@ export class App {
         camera: this.rig.mode,
         speedKn: this.boatHud?.speedKn ?? null,
         throttle: this.boatHud?.throttle ?? null,
+        gear: this.boatHud?.gear ?? null,
+        propSpeed: this.boatHud?.propSpeed ?? null,
         headingDeg: this.boatHud?.headingDeg ?? null,
         windMs: sea.windSpeed10m,
         windDirDeg: (sea.windDirectionRad * 180) / Math.PI,
@@ -294,7 +401,18 @@ export class App {
       });
     }
   }
-  boatHud: { speedKn: number; throttle: number; headingDeg: number } | null = null;
+
+  /** Cox–Munk vs resolved mean-square slope for the current sea (HUD / docs). */
+  mssSummary = { coxMunk: 0, resolved: 0 };
+  /** Virtual camera of the planar water reflection (layer mask 0 = boat; 31 = nothing). */
+  mirrorCamera: Camera | null = null;
+  /** Diagnostics: skip scene rendering (measures loop/compositor overhead alone). */
+  renderEnabled = true;
+  /** Pause after this fixed step index (0 = off); used by deterministic capture harnesses. */
+  stopAtStep = 0;
+  /** Wall-clock duration of the current frame (s), for purely visual animation. */
+  realDt = 0;
+  boatHud: { speedKn: number; throttle: number; headingDeg: number; gear: string; propSpeed: number } | null = null;
   waterQueryStatus = 'CPU approx';
 
   // ----------------------------------------------------------------- settings
@@ -303,11 +421,19 @@ export class App {
     this.settings.sea = { ...sea };
     this.cascades.setSeaState(sea);
     this.sampler.setSpectra(this.cascades.spectra);
+    this.sampler.choppiness = sea.choppiness;
+    this.boat?.query.invalidate();
     this.seaSummary = summarizeSeaState(sea);
     this.wake?.setDepth(sea.depthM);
     const u = this.ocean.handles.uniforms;
+    u.waterDepth.value = sea.depthM;
     const sv = this.cascades.spectra.map((s) => s.expectedSlopeVarianceX + s.expectedSlopeVarianceZ);
-    u.slopeVar.value.set(sv[0] ?? 0, sv[1] ?? 0, sv[2] ?? 0);
+    u.slopeVar.value.set(sv[0] ?? 0, sv[1] ?? 0, sv[2] ?? 0, sv[3] ?? 0);
+    // Unresolved slope variance → BRDF roughness: Cox–Munk measured mss minus what the cascades
+    // resolve, floored at 0.0015 (sub-centimetre capillaries and calm-water roughness never vanish).
+    const resolvedMss = sv.reduce((a, b) => a + b, 0);
+    this.mssSummary = { coxMunk: coxMunkMss(sea.windSpeed10m), resolved: resolvedMss };
+    u.residualMss.value = Math.max(coxMunkMss(sea.windSpeed10m) - resolvedMss, 0.0015);
     const hs = 4 * Math.sqrt(this.cascades.expectedVariance);
     u.hsScale.value = Math.max(hs * 0.5, 0.05);
     // Bounding slab for CDLOD culling and morph distance (must match the shader uniform).
@@ -320,16 +446,23 @@ export class App {
   applySettings(): void {
     const s = this.settings;
     this.setSeaState(s.sea);
+    this.env.sunIntensity = s.sunIntensity;
+    this.env.skyIntensity = s.skyIntensity;
     this.env.setParams(s.sky);
+    this.env.setHaze(s.haze);
     const o = WATER_OPTICS[s.optics] ?? WATER_OPTICS.openOcean;
     const u = this.ocean.handles.uniforms;
     u.absorption.value.set(...o.absorption);
     u.backscatter.value.set(...o.backscatter);
-    u.fogDensity.value = o.fogDensity * (s.sky.turbidity > 8 ? 3 : 1);
+    u.fogDensity.value = o.fogDensity * (s.sky.turbidity > 8 ? 3 : 1) * s.haze;
     u.foamStrength.value = s.foamStrength;
     u.sssStrength.value = s.sssStrength;
     this.cascades.setWhitecaps({ threshold: s.whitecapThreshold, rate: 2.5, decayS: s.whitecapDecayS });
-    this.renderer.toneMappingExposure = s.exposure;
+    // Fixed, metered exposure per lighting preset (incident-light metering, Environment.meteredExposure)
+    // times the user's EV compensation. No per-frame adaptation.
+    const q = new URLSearchParams(location.search).get('tonemap');
+    this.renderer.toneMapping = TONE_MAPPINGS[(q as Settings['toneMapping']) ?? s.toneMapping] ?? TONE_MAPPINGS.neutral;
+    this.renderer.toneMappingExposure = this.env.meteredExposure() * Math.pow(2, s.exposure);
     this.wake.apply(s.wake);
     if (this.boat) this.boat.query.uWakeCoupling.value = s.wake.coupling ? 1 : 0;
     saveSettings(s);
@@ -386,7 +519,11 @@ export class App {
     art.add(s, 'whitecapThreshold', 0.1, 1, 0.01).name('Whitecap J threshold').onChange(() => this.applySettings());
     art.add(s, 'whitecapDecayS', 0.5, 20, 0.1).name('Whitecap lifetime (s)').onChange(() => this.applySettings());
     art.add(s, 'sssStrength', 0, 3, 0.05).name('Crest transmission').onChange(() => this.applySettings());
-    art.add(s, 'exposure', 0.1, 2, 0.01).name('Exposure').onChange(() => this.applySettings());
+    art.add(s, 'exposure', -3, 3, 0.05).name('Exposure comp. (EV)').onChange(() => this.applySettings());
+    art.add(s, 'toneMapping', { 'Neutral (Khronos PBR, default)': 'neutral', 'AgX': 'agx', 'ACES Filmic': 'aces' }).name('Tone mapping').onChange(() => this.applySettings());
+    art.add(s, 'sunIntensity', 0, 3, 0.01).name('Sun intensity ×').onChange(() => this.applySettings());
+    art.add(s, 'skyIntensity', 0, 3, 0.01).name('Sky / environment ×').onChange(() => this.applySettings());
+    art.add(s, 'haze', 0, 4, 0.05).name('Atmospheric haze ×').onChange(() => this.applySettings());
     art.add(s, 'optics', Object.fromEntries(Object.entries(WATER_OPTICS).map(([k, v]) => [v.name, k]))).name('Water type').onChange(() => this.applySettings());
     const dbg = { view: DEBUG_MODES[0] as string };
     art
@@ -426,13 +563,14 @@ export class App {
     sim.add(this.clock, 'paused').name('Paused (P)').listen();
     sim.add(this.clock, 'timeScale', 0, 2, 0.01).name('Time scale');
     sim
-      .add(s, 'quality', ['low', 'medium', 'high'])
+      .add(s, 'quality', [...QUALITY_LEVELS])
       .name('Render quality')
+      .listen()
       .onChange(() => {
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, QUALITY_PIXEL_RATIO[s.quality]));
-        this.onResize();
+        this.applyQuality();
         saveSettings(s);
       });
+    sim.add(s, 'autoQuality').name('Adaptive quality (target 60 FPS)').onChange(() => saveSettings(s));
     sim.add({ reset: () => this.resetSimulation() }, 'reset').name('Reset simulation (R)');
     sim.add({ run: () => this.bench?.start('straight') }, 'run').name('Benchmark: straight run');
     sim.add({ run: () => this.bench?.start('sturn') }, 'run').name('Benchmark: S-turn');
@@ -530,6 +668,18 @@ export class App {
           break;
         case 'sky-visible':
           this.env.background.visible = v !== '0';
+          break;
+        case 'lockstep':
+          this.clock.lockstep = v === '1';
+          break;
+        case 'quality':
+          if ((QUALITY_LEVELS as readonly string[]).includes(v)) {
+            this.settings.quality = v as Settings['quality'];
+            this.applyQuality();
+          }
+          break;
+        case 'autoquality':
+          this.settings.autoQuality = v === '1';
           break;
         case 'top':
           this.rig.setMode('top');

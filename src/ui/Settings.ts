@@ -5,8 +5,13 @@
 import { DEFAULT_SEA_STATE, sanitizeSeaState, type SeaState } from '../ocean/Spectrum';
 import { SKY_PRESETS, type SkyParams } from '../rendering/Sky';
 
-export const SETTINGS_VERSION = 3;
+/** 4: exposure became EV compensation over metered exposure (calibrated daylight units). */
+export const SETTINGS_VERSION = 5;
 const KEY = 'oceanlab.settings';
+
+/** Quality presets, lowest first (see App.QUALITY). */
+export const QUALITY_LEVELS = ['low', 'medium', 'high', 'ultra'] as const;
+export type QualityLevel = (typeof QUALITY_LEVELS)[number];
 
 export interface Settings {
   version: number;
@@ -15,8 +20,17 @@ export interface Settings {
   skyPreset: string;
   sky: SkyParams;
   optics: string;
+  /** Exposure compensation in EV (stops) over the preset's metered exposure. */
   exposure: number;
-  quality: 'low' | 'medium' | 'high';
+  toneMapping: 'agx' | 'aces' | 'neutral';
+  /** Lighting controls (multipliers on the daylight model; 1 = physical). */
+  sunIntensity: number;
+  skyIntensity: number;
+  /** Aerial-perspective haze multiplier (distance fog and horizon whitening). */
+  haze: number;
+  quality: QualityLevel;
+  /** Adaptive quality: step the preset down/up from measured frame time. */
+  autoQuality: boolean;
   /** Artistic: whitecap foam strength multiplier. */
   foamStrength: number;
   /** Artistic: crest transmission approximation strength. */
@@ -49,8 +63,13 @@ export function defaultSettings(): Settings {
     skyPreset: 'day',
     sky: { ...SKY_PRESETS.day },
     optics: 'openOcean',
-    exposure: 0.55,
+    exposure: 0,
+    toneMapping: 'neutral',
+    sunIntensity: 1,
+    skyIntensity: 1,
+    haze: 1,
     quality: 'high',
+    autoQuality: false,
     foamStrength: 0.7,
     sssStrength: 1,
     whitecapThreshold: 0.62,
@@ -72,7 +91,7 @@ export function loadSettings(): Settings {
     const p = JSON.parse(raw) as Partial<Settings>;
     if (p.version !== SETTINGS_VERSION) return d;
     const sky = { ...d.sky };
-    for (const k of Object.keys(sky) as (keyof SkyParams)[]) sky[k] = num(p.sky?.[k], d.sky[k], -1e6, 1e6);
+    for (const k of Object.keys(sky) as (keyof SkyParams)[]) sky[k] = num(p.sky?.[k], d.sky[k] ?? 0, -1e6, 1e6);
     return {
       version: SETTINGS_VERSION,
       seaPreset: typeof p.seaPreset === 'string' ? p.seaPreset : d.seaPreset,
@@ -80,8 +99,13 @@ export function loadSettings(): Settings {
       skyPreset: typeof p.skyPreset === 'string' ? p.skyPreset : d.skyPreset,
       sky,
       optics: typeof p.optics === 'string' ? p.optics : d.optics,
-      exposure: num(p.exposure, d.exposure, 0.05, 4),
-      quality: p.quality === 'low' || p.quality === 'medium' || p.quality === 'high' ? p.quality : d.quality,
+      exposure: num(p.exposure, d.exposure, -4, 4),
+      toneMapping: p.toneMapping === 'aces' || p.toneMapping === 'neutral' || p.toneMapping === 'agx' ? p.toneMapping : d.toneMapping,
+      sunIntensity: num(p.sunIntensity, d.sunIntensity, 0, 4),
+      skyIntensity: num(p.skyIntensity, d.skyIntensity, 0, 4),
+      haze: num(p.haze, d.haze, 0, 4),
+      quality: (QUALITY_LEVELS as readonly string[]).includes(p.quality as string) ? (p.quality as QualityLevel) : d.quality,
+      autoQuality: typeof p.autoQuality === 'boolean' ? p.autoQuality : d.autoQuality,
       foamStrength: num(p.foamStrength, d.foamStrength, 0, 3),
       sssStrength: num(p.sssStrength, d.sssStrength, 0, 3),
       whitecapThreshold: num(p.whitecapThreshold, d.whitecapThreshold, 0, 1),

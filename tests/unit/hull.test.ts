@@ -51,6 +51,38 @@ function equilibriumY(): number {
 }
 
 describe('hull geometry and hydrostatics', () => {
+  it('partially wet panels use flow interpolated at their submerged centroid', () => {
+    const s = state(0);
+    s.linvel = [3, -1, 0.5];
+    const indices = new Uint16Array([0, 1, 2]);
+    const original = new Float64Array([0, -1, 0, 2, 1, 0, 0, 1, 2]);
+    const clipped = new Float64Array([0, -1, 0, 1, 0, 0, 0, 0, 1]);
+    const height = new Float64Array(3);
+    const a = computeHullForces(indices, original, { height, velocity: new Float64Array([0, 0, 0, 2, 0, 0, 0, 0, 2]) }, s, DEFAULT_HYDRO, makeHullForces());
+    const b = computeHullForces(indices, clipped, { height, velocity: new Float64Array([0, 0, 0, 1, 0, 0, 0, 0, 1]) }, s, DEFAULT_HYDRO, makeHullForces());
+    for (let i = 0; i < 3; i++) {
+      expect(a.force[i]).toBeCloseTo(b.force[i], 6);
+      expect(a.torque[i]).toBeCloseTo(b.torque[i], 6);
+    }
+  });
+
+  it('hydrodynamic forces depend on relative motion, not the world reference frame', () => {
+    const s = state(-0.3, 0.1, 0.04);
+    const vertices = new Float64Array(3 * nv);
+    for (let i = 0; i < nv; i++) transformPoint(s, mesh.vertices[3 * i], mesh.vertices[3 * i + 1], mesh.vertices[3 * i + 2], vertices, 3 * i);
+    const water = { height: new Float64Array(nv), velocity: new Float64Array(3 * nv) };
+    s.linvel = [8, -0.2, 1];
+    const a = computeHullForces(mesh.indices, vertices, water, s, DEFAULT_HYDRO, makeHullForces());
+    const current = [5, 0.1, -2];
+    s.linvel = s.linvel.map((v, i) => v + current[i]) as [number, number, number];
+    for (let i = 0; i < nv; i++) water.velocity.set(current, 3 * i);
+    const b = computeHullForces(mesh.indices, vertices, water, s, DEFAULT_HYDRO, makeHullForces());
+    for (let i = 0; i < 3; i++) {
+      expect(b.force[i]).toBeCloseTo(a.force[i], 6);
+      expect(b.torque[i]).toBeCloseTo(a.torque[i], 6);
+    }
+  });
+
   it('panel mesh is closed and outward oriented (positive enclosed volume, matches fully-submerged buoyancy)', () => {
     const vol = meshVolume(mesh);
     expect(vol).toBeGreaterThan(4);

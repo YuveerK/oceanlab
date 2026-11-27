@@ -18,10 +18,20 @@ Papers cited in `docs/research.md` are **references only**. Their PDFs and any a
 
 ## Generated / original content in this repo
 
-- Procedural sky and PMREM (`src/rendering/Sky.ts`)
+- Procedural sky and PMREM (`src/rendering/Sky.ts`, `src/rendering/Daylight.ts`). `src/rendering/PhysicalSky.ts` adapts the Preetham scattering terms and the cloud noise of three.js `SkyMesh` (MIT licence, © three.js authors), with a new luminance model.
 - Analytic powerboat hull panels (`src/physics/HullGeometry.ts`, `src/rendering/BoatMesh.ts`)
 - Screenshots under `docs/images/` — captured from this engine for documentation
 
 ## External runtime policy
 
 No CDN scripts, analytics, telemetry, or API keys are required or bundled for the demo. `npm run dev` / `npm run build` serve only local assets.
+
+## Boat model (Phase 3G)
+
+The default boat (`src/rendering/BoatMesh.ts`) is an **original procedural model** written for this
+project: hull surface from the analytic hydrodynamic hull functions (`HullGeometry.ts`), cockpit,
+console, seats, rails, windscreen and outboard from three.js primitive/rounded-box/tube geometries,
+PBR parameters set in code. No external meshes, textures or trademarks. Licensed with the project.
+
+The optional `?boat=<url>` GLTF loader ships **no model**. If you load a third-party model, its
+licence applies; record it here. `tests/fixtures/testbox.gltf` is a generated test fixture (a box).

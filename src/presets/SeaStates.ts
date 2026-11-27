@@ -17,6 +17,14 @@ export const SEA_STATES: Record<string, { label: string; sky: string; optics: st
     optics: 'tropical',
     state: { ...DEFAULT_SEA_STATE, windSpeed10m: 4, fetchM: 20_000, swellHeightM: 0.3, swellPeriodS: 8 },
   },
+  photo: {
+    // Photographic-reference conditions: light breeze ripples (so the sun breaks into glints rather
+    // than one mirror blob) over a low swell, deep-blue open-ocean optics, midday sun.
+    label: 'Photo reference (light breeze)',
+    sky: 'day',
+    optics: 'openOcean',
+    state: { ...DEFAULT_SEA_STATE, windSpeed10m: 5, fetchM: 30_000, swellHeightM: 0.25, swellPeriodS: 9 },
+  },
   moderate: {
     label: 'Moderate (default)',
     sky: 'day',

@@ -96,6 +96,7 @@ export function ittcFriction(speed: number, length: number): number {
 
 // Scratch
 const sub = new Float64Array(4 * 4); // up to 4 clipped vertices (x,y,z,h)
+const subVelocity = new Float64Array(4 * 3);
 
 /**
  * Compute total force and torque (about the CoM) on the hull.
@@ -120,9 +121,6 @@ export function computeHullForces(
   const [cx, cy, cz] = body.com;
   const [vx0, vy0, vz0] = body.linvel;
   const [wx, wy, wz] = body.angvel;
-  // Overall speed for the friction Reynolds number.
-  const speed = Math.hypot(vx0, vy0, vz0);
-  const cf = ittcFriction(speed, params.frictionRefLength) + params.roughnessAllowance;
   let cxs = 0;
   let cys = 0;
   let czs = 0;
@@ -149,6 +147,7 @@ export function computeHullForces(
         sub[4 * n + 1] = worldVerts[3 * i0 + 1];
         sub[4 * n + 2] = worldVerts[3 * i0 + 2];
         sub[4 * n + 3] = h0;
+        for (let j = 0; j < 3; j++) subVelocity[3 * n + j] = water.velocity[3 * i0 + j];
         n++;
       }
       if (h0 > 0 !== h1 > 0) {
@@ -157,18 +156,21 @@ export function computeHullForces(
         sub[4 * n + 1] = worldVerts[3 * i0 + 1] + f * (worldVerts[3 * i1 + 1] - worldVerts[3 * i0 + 1]);
         sub[4 * n + 2] = worldVerts[3 * i0 + 2] + f * (worldVerts[3 * i1 + 2] - worldVerts[3 * i0 + 2]);
         sub[4 * n + 3] = 0;
+        for (let j = 0; j < 3; j++) {
+          subVelocity[3 * n + j] = water.velocity[3 * i0 + j] + f * (water.velocity[3 * i1 + j] - water.velocity[3 * i0 + j]);
+        }
         n++;
       }
     }
-    // Water velocity at the triangle (vertex average; smooth on the hull scale).
-    const uwx = (water.velocity[3 * ia] + water.velocity[3 * ib] + water.velocity[3 * ic]) / 3;
-    const uwy = (water.velocity[3 * ia + 1] + water.velocity[3 * ib + 1] + water.velocity[3 * ic + 1]) / 3;
-    const uwz = (water.velocity[3 * ia + 2] + water.velocity[3 * ib + 2] + water.velocity[3 * ic + 2]) / 3;
     // Fan-triangulate the clipped polygon (3 or 4 vertices).
     for (let k = 1; k + 1 < n; k++) {
       const a = 0;
       const b = k;
       const c = k + 1;
+      // Interpolate flow at the WET centroid, not across the original dry panel.
+      const uwx = (subVelocity[3 * a] + subVelocity[3 * b] + subVelocity[3 * c]) / 3;
+      const uwy = (subVelocity[3 * a + 1] + subVelocity[3 * b + 1] + subVelocity[3 * c + 1]) / 3;
+      const uwz = (subVelocity[3 * a + 2] + subVelocity[3 * b + 2] + subVelocity[3 * c + 2]) / 3;
       const ax = sub[4 * a], ay = sub[4 * a + 1], az = sub[4 * a + 2], pa = sub[4 * a + 3];
       const bx = sub[4 * b], by = sub[4 * b + 1], bz = sub[4 * b + 2], pb = sub[4 * b + 3];
       const qx = sub[4 * c], qy = sub[4 * c + 1], qz = sub[4 * c + 2], pc = sub[4 * c + 3];
@@ -225,6 +227,8 @@ export function computeHullForces(
       // Skin friction along the tangential relative velocity.
       const vtx = vrx - vn * nx, vty = vry - vn * ny, vtz = vrz - vn * nz;
       const vt = Math.hypot(vtx, vty, vtz);
+      // Reynolds number must use water-relative speed, including wave/current motion.
+      const cf = ittcFriction(vt, params.frictionRefLength) + params.roughnessAllowance;
       const ff = -0.5 * rho * cf * vt * area;
       const Fx = fx + fd * nx + ff * vtx;
       const Fy = fy + fd * ny + ff * vty;

@@ -52,7 +52,9 @@ export class CpuWater implements WaterProvider {
 
 export class GpuQueryWater implements WaterProvider {
   readonly name = 'gpu';
-  maxAge = 0.25;
+  /** Results are queried at predicted positions (BoatSystem) and extrapolated in time with ∂η/∂t,
+   * so they stay usable for long-period waves well beyond one readback. */
+  maxAge = 0.4;
   private lastMode: 'gpu' | 'fallback' = 'fallback';
   private lastAge = 0;
   constructor(
@@ -75,6 +77,20 @@ export class GpuQueryWater implements WaterProvider {
     const ox = r.originX - this.origin.x;
     const oz = r.originZ - this.origin.z;
     const d = r.data;
+    // A displaced hull needs fresh water, not heights from its old location.
+    // Fall back for the complete hull to avoid discontinuities between panels.
+    for (let i = 0; i < count; i++) {
+      const dx = p[3 * i] - (r.positions[2 * i] + ox);
+      const dz = p[3 * i + 2] - (r.positions[2 * i + 1] + oz);
+      const o = QUERY_STRIDE * i;
+      let valid = true;
+      for (let j = 0; j < QUERY_STRIDE; j++) valid &&= Number.isFinite(d[o + j]);
+      if (dx * dx + dz * dz > 2.25 || !valid) {
+        this.lastMode = 'fallback';
+        this.fallback.sample(p, count, t, height, velocity);
+        return;
+      }
+    }
     for (let i = 0; i < count; i++) {
       const o = QUERY_STRIDE * i;
       const dx = p[3 * i] - (r.positions[2 * i] + ox);
@@ -83,11 +99,9 @@ export class GpuQueryWater implements WaterProvider {
       const sx = d[o + 1];
       const sz = d[o + 2];
       const et = d[o + 3];
-      // Bound the extrapolation distance (teleports/resets) — beyond 1.5 m a fresh sample is needed.
-      const far = dx * dx + dz * dz > 2.25;
-      height[i] = far ? eta : eta + et * dt + sx * dx + sz * dz;
+      height[i] = eta + et * dt + sx * dx + sz * dz;
       velocity[3 * i] = d[o + 4];
-      velocity[3 * i + 1] = et;
+      velocity[3 * i + 1] = d[o + 7];
       velocity[3 * i + 2] = d[o + 5];
     }
   }

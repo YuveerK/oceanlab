@@ -1,0 +1,90 @@
+[
+  {
+    "resolution": "2560x1440",
+    "quality": "low",
+    "frameMsMean": 10.33,
+    "frameMsP95": 13.5,
+    "fps": 97,
+    "gpuRenderMs": 0.05,
+    "gpuComputeMs": 0.83,
+    "pixelRatio": 0.75,
+    "water": "GPU (age 73 ms, readback 55.7 ms)"
+  },
+  {
+    "resolution": "2560x1440",
+    "quality": "medium",
+    "frameMsMean": 16.45,
+    "frameMsP95": 22,
+    "fps": 61,
+    "gpuRenderMs": 0.07,
+    "gpuComputeMs": 1.79,
+    "pixelRatio": 1,
+    "water": "GPU (age 81 ms, readback 80.1 ms)"
+  },
+  {
+    "resolution": "2560x1440",
+    "quality": "high",
+    "frameMsMean": 16.46,
+    "frameMsP95": 20.9,
+    "fps": 61,
+    "gpuRenderMs": 0.07,
+    "gpuComputeMs": 0.91,
+    "pixelRatio": 1,
+    "water": "GPU (age 109 ms, readback 76.9 ms)"
+  },
+  {
+    "resolution": "2560x1440",
+    "quality": "ultra",
+    "frameMsMean": 16.47,
+    "frameMsP95": 20.7,
+    "fps": 61,
+    "gpuRenderMs": 0.07,
+    "gpuComputeMs": 0.35,
+    "pixelRatio": 1,
+    "water": "GPU (age 83 ms, readback 84.5 ms)"
+  },
+  {
+    "resolution": "3840x2160",
+    "quality": "low",
+    "frameMsMean": 17.31,
+    "frameMsP95": 21.2,
+    "fps": 58,
+    "gpuRenderMs": 0.08,
+    "gpuComputeMs": 0.81,
+    "pixelRatio": 0.75,
+    "water": "GPU (age 104 ms, readback 93.1 ms)"
+  },
+  {
+    "resolution": "3840x2160",
+    "quality": "medium",
+    "frameMsMean": 29.27,
+    "frameMsP95": 55.2,
+    "fps": 34,
+    "gpuRenderMs": 0.16,
+    "gpuComputeMs": 2.15,
+    "pixelRatio": 1,
+    "water": "GPU (age 181 ms, readback 119.7 ms)"
+  },
+  {
+    "resolution": "3840x2160",
+    "quality": "high",
+    "frameMsMean": 29.46,
+    "frameMsP95": 52.3,
+    "fps": 34,
+    "gpuRenderMs": 0.16,
+    "gpuComputeMs": 2.18,
+    "pixelRatio": 1,
+    "water": "GPU (age 177 ms, readback 121.2 ms)"
+  },
+  {
+    "resolution": "3840x2160",
+    "quality": "ultra",
+    "frameMsMean": 29.02,
+    "frameMsP95": 55.1,
+    "fps": 34,
+    "gpuRenderMs": 0.14,
+    "gpuComputeMs": 1.82,
+    "pixelRatio": 1,
+    "water": "GPU (age 194 ms, readback 131.4 ms)"
+  }
+]

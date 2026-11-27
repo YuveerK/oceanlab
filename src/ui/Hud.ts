@@ -10,6 +10,9 @@ export interface HudData {
   camera: string;
   speedKn: number | null;
   throttle: number | null;
+  /** Gear label F/N/R and normalised propeller speed (signed). */
+  gear?: string | null;
+  propSpeed?: number | null;
   headingDeg: number | null;
   windMs: number;
   windDirDeg: number;
@@ -34,7 +37,7 @@ export class Hud {
     this.help = document.createElement('div');
     this.help.className = 'hud-help';
     this.help.innerHTML =
-      '<b>W/S</b> throttle · <b>A/D</b> steer · <b>Space</b> neutral · <b>C</b> camera · <b>R</b> reset · <b>P</b> pause · <b>F</b> HUD · <b>click</b> ripple · drag/wheel orbit/zoom · free cam: arrows, Q/E';
+      '<b>W/S</b> throttle (<b>S</b> brakes to a stop; hold to reverse) · <b>A/D</b> steer · <b>Space</b> neutral · <b>C</b> camera · <b>R</b> reset · <b>P</b> pause · <b>F</b> HUD · <b>click</b> ripple · drag/wheel orbit/zoom · free cam: arrows, Q/E';
     parent.appendChild(this.help);
   }
 
@@ -55,7 +58,7 @@ export class Hud {
     ];
     if (d.speedKn !== null && d.throttle !== null && d.headingDeg !== null) {
       lines.push(
-        `<span class="k">Boat</span> ${f(d.speedKn, 1)} kn · throttle ${f(d.throttle * 100, 0)}% · hdg ${f(((d.headingDeg % 360) + 360) % 360, 0)}°`,
+        `<span class="k">Boat</span> ${f(d.speedKn, 1)} kn · ${d.gear ? `gear <b>${d.gear}</b> · ` : ''}throttle ${f(Math.abs(d.throttle) * 100, 0)}%${d.propSpeed != null ? ` · prop ${f(d.propSpeed * 100, 0)}%` : ''} · hdg ${f(((d.headingDeg % 360) + 360) % 360, 0)}°`,
       );
     }
     lines.push(

@@ -12,6 +12,11 @@ export class FixedClock {
   stepIndex = 0;
   paused = false;
   timeScale = 1;
+  /**
+   * Lockstep (deterministic captures): exactly one fixed step per rendered frame, independent of
+   * wall-clock time, and alpha = 0. Simulation runs at the display rate, not in real time.
+   */
+  lockstep = false;
   private acc = 0;
   /** Steps dropped because the frame needed more than maxSteps (reported in the HUD). */
   droppedSteps = 0;
@@ -25,6 +30,10 @@ export class FixedClock {
   /** Returns the number of fixed steps to run this frame. */
   advance(realDt: number): number {
     if (this.paused) return 0;
+    if (this.lockstep) {
+      this.acc = 0;
+      return 1;
+    }
     const dt = Math.min(Math.max(realDt, 0), this.maxFrame) * this.timeScale;
     this.acc += dt;
     let n = Math.floor(this.acc / this.step + 1e-9);

@@ -4,3 +4,15 @@ test-results/
 playwright-report/
 *.log
 .vite/
+
+# Media kept out of the repository (screenshots, captures, videos)
+docs/images/
+docs/videos/
+
+# Local working files
+depthrepro.html
+src/depthrepro.ts
+download.svg
+download (1).svg
+improvement.md
+improvement-v2.md

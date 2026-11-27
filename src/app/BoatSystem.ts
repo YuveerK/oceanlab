@@ -3,11 +3,11 @@
  * GPU water queries (submitted once per frame, consumed asynchronously), HUD and camera target.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import { DirectionalLight, Quaternion, Vector3, type Object3D } from 'three/webgpu';
+import { DirectionalLight, Matrix4, Quaternion, Vector3, type Mesh, type Object3D } from 'three/webgpu';
 import { BoatPhysics } from '../physics/BoatPhysics';
 import { GpuWaterQuery, type WakeQueryInputs } from '../physics/GpuWaterQuery';
 import { CpuWater, GpuQueryWater, type WaterProvider } from '../physics/WaterProviders';
-import { createBoatMesh } from '../rendering/BoatMesh';
+import { createBoatMesh, loadGltfBoat } from '../rendering/BoatMesh';
 import type { App } from './App';
 
 let rapierReady: Promise<void> | null = null;
@@ -24,11 +24,18 @@ export class BoatSystem {
   readonly cpuWater: CpuWater;
   readonly sun = new DirectionalLight(0xffffff, 1);
   private readonly outboard: Object3D | undefined;
+  private readonly propeller: Object3D | undefined;
+  private readonly propellerBlur: Mesh | undefined;
   private readonly prevPos = new Vector3();
   private readonly curPos = new Vector3();
   private readonly prevQuat = new Quaternion();
   private readonly curQuat = new Quaternion();
   private readonly queryXZ: Float32Array;
+  /**
+   * Smoothed age (s) of the GPU water result when physics consumes it. Queries are submitted at
+   * the hull points predicted this far ahead, so the result lands where the hull actually is.
+   */
+  private queryLead = 0.05;
   /** Use the deterministic CPU sampler instead of GPU queries (benchmarks/tests). */
   deterministic = false;
 
@@ -40,8 +47,35 @@ export class BoatSystem {
     this.queryXZ = new Float32Array(2 * this.physics.pointCount);
     this.mesh = createBoatMesh();
     this.outboard = this.mesh.getObjectByName('outboard');
+    this.propeller = this.mesh.getObjectByName('propeller');
+    this.propellerBlur = this.mesh.getObjectByName('propellerBlur') as Mesh | undefined;
+    const params = new URLSearchParams(location.search);
+    const boatUrl = params.get('boat');
+    if (boatUrl) {
+      // Optional GLTF hull: replaces the procedural visual once loaded; physics is unchanged.
+      loadGltfBoat(boatUrl, Number(params.get('boatYaw') ?? 0))
+        .then((model) => {
+          for (const c of this.mesh.children) c.visible = false;
+          this.mesh.add(model);
+        })
+        .catch((e) => console.warn(`GLTF boat ${boatUrl} failed to load; keeping the procedural hull.`, e));
+    }
     app.scene.add(this.mesh);
     app.scene.add(this.sun);
+    // Boat self-shadowing (cockpit, console, outboard). A tight ortho frustum around the hull keeps
+    // the 2048² map sharp; the ocean's own shadowing of the boat is analytic (OceanMaterial).
+    app.renderer.shadowMap.enabled = true;
+    this.sun.castShadow = true;
+    const sc = this.sun.shadow.camera;
+    sc.left = -4.5;
+    sc.right = 4.5;
+    sc.top = 4.5;
+    sc.bottom = -4.5;
+    sc.near = 20;
+    sc.far = 90;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.02;
     app.scene.add(this.sun.target);
     this.capturePose();
     this.capturePose();
@@ -73,6 +107,7 @@ export class BoatSystem {
   }
 
   reset(): void {
+    this.query.invalidate();
     this.physics.reset(0, 0, 0);
     this.capturePose();
     this.capturePose();
@@ -97,9 +132,15 @@ export class BoatSystem {
       });
     }
     this.capturePose();
+    const r = this.query.latest;
+    if (r && !this.deterministic) {
+      const age = Math.min(Math.max(this.physics.time - r.time, 0), 0.35);
+      this.queryLead += (age - this.queryLead) * 0.1;
+    }
   }
 
   private readonly tmpPos = new Vector3();
+  private readonly maskMatrix = new Matrix4();
   private readonly tmpQuat = new Quaternion();
 
   private frame(): void {
@@ -108,15 +149,37 @@ export class BoatSystem {
     this.tmpQuat.slerpQuaternions(this.prevQuat, this.curQuat, a);
     this.mesh.position.copy(this.tmpPos);
     this.mesh.quaternion.copy(this.tmpQuat);
+    this.maskMatrix.makeRotationFromQuaternion(this.tmpQuat);
+    this.app.wake.setMaskPose(this.tmpPos.x, this.tmpPos.y, this.tmpPos.z, this.maskMatrix.elements);
     if (this.outboard) this.outboard.rotation.y = this.physics.propulsion.steerAngle;
+    if (this.propeller) {
+      // Visual spin: real shaft speed (~40 rev/s at full power) is capped at 9 rev/s to avoid
+      // stroboscopic wagon-wheel aliasing; the blur disc carries the impression of speed.
+      const ps = this.physics.propulsion.propSpeed;
+      const dtFrame = this.app.clock.paused ? 0 : this.app.clock.lockstep ? this.app.clock.step : Math.min(this.app.realDt, 0.05);
+      this.propeller.rotation.x += Math.sign(ps) * Math.min(Math.abs(ps) * 40, 9) * 2 * Math.PI * dtFrame;
+      const blurMat = this.propellerBlur?.material as { opacity: number } | undefined;
+      if (blurMat) blurMat.opacity = Math.min(1, Math.max(0, (Math.abs(ps) - 0.15) / 0.5)) * 0.55;
+    }
     const tgt = this.app.target;
     tgt.position.copy(this.tmpPos);
     tgt.heading = this.physics.heading;
-    // Submit this frame's GPU water query at the current physics hull points.
+    // Submit this frame's GPU water query at the hull points predicted `queryLead` ahead (rigid-body
+    // velocity v + ω × r). At 35 kn the hull moves ≈ 1.3 m during a 70 ms readback; querying the
+    // current points made every result fail the provider's 1.5 m distance check, so physics fell
+    // back to the CPU spectral sampler (≈ 100 ms/frame with wind waves), which made frames slower
+    // and readbacks older still. Prediction keeps the mismatch to the velocity-change error.
     const p = this.physics.points;
+    const st = this.physics.state;
+    const [vx, , vz] = st.linvel;
+    const [, wy] = st.angvel;
+    const lead = this.queryLead;
     for (let k = 0; k < this.physics.pointCount; k++) {
-      this.queryXZ[2 * k] = p[3 * k];
-      this.queryXZ[2 * k + 1] = p[3 * k + 2];
+      const rx = p[3 * k] - st.com[0];
+      const rz = p[3 * k + 2] - st.com[2];
+      // Horizontal part of ω × r is dominated by yaw: (ωy·rz, −ωy·rx).
+      this.queryXZ[2 * k] = p[3 * k] + (vx + wy * rz) * lead;
+      this.queryXZ[2 * k + 1] = p[3 * k + 2] + (vz - wy * rx) * lead;
     }
     if (!this.deterministic) this.query.submit(this.queryXZ, this.physics.pointCount, this.app.renderTime, this.app.origin.x, this.app.origin.z);
     // Sun light for the boat (same irradiance as the water BRDF).
@@ -130,6 +193,8 @@ export class BoatSystem {
     this.app.boatHud = {
       speedKn: this.physics.speed * 1.94384,
       throttle: this.physics.propulsion.throttle,
+      gear: this.physics.propulsion.gearLabel,
+      propSpeed: this.physics.propulsion.propSpeed,
       headingDeg: (this.physics.heading * 180) / Math.PI,
     };
     this.app.waterQueryStatus = this.deterministic ? this.cpuWater.status() : this.provider.status();

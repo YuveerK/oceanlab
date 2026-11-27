@@ -32,9 +32,10 @@ GPU e2e tests that cannot obtain a WebGPU adapter **skip** with a reason (they d
 
 | Input | Action |
 | --- | --- |
-| W / S | Throttle / reverse |
-| A / D | Steer |
-| Space | Neutral |
+| W | Throttle up (lever moves toward full ahead while held; it stays where you leave it) |
+| S | Throttle down. **While moving ahead, S brakes:** the lever swings to astern, the gearbox pauses in neutral (~0.35 s) while the propeller stops, then reverse thrust slows the boat and eases off as it slows. The boat stops in neutral; keep holding S ~0.7 s to start reversing. (W does the same when moving astern.) |
+| A / D | Steer: the outboard swivels ±30°; its propeller wash leaves along the engine and bends onto the boat's track |
+| Space | Neutral (lever to 0) |
 | C | Cycle camera (follow / orbit / top / free) |
 | R | Reset simulation |
 | P | Pause |
@@ -42,7 +43,16 @@ GPU e2e tests that cannot obtain a WebGPU adapter **skip** with a reason (they d
 | Click water | Impulse ripple |
 | Drag / wheel | Orbit / zoom (orbit & free) |
 
-GUI folders separate **physical** sea/wake parameters from **artistic** rendering sliders (choppiness, foam strength, exposure, debug views).
+GUI folders separate **physical** sea/wake parameters from **artistic** rendering sliders (choppiness, foam strength, debug views).
+
+Lighting: sky presets **Clear midday** (`day`), Morning, Afternoon, Dawn, Sunset, Overcast and Storm come from a physical daylight model (ESRA sun and sky irradiance, CIE sky luminance). Exposure is fixed per preset by incident-light metering, with no auto-exposure. Rendering-folder controls:
+- **Exposure comp. (EV)**;
+- **Tone mapping** (Neutral by default; AgX and ACES available);
+- **Sun intensity ×**;
+- **Sky / environment ×**;
+- **Atmospheric haze ×**.
+
+`?tonemap=agx|aces|neutral` overrides the tone mapper.
 
 ## Presets
 
@@ -94,7 +104,7 @@ On an RTX 2080 SUPER @ 1600×900 / 144 Hz: ~**144 FPS** (vsync), GPU ≈ **0.9 m
 ## Known limitations
 
 - Foam modulation can still look cellular; boat material is flat white
-- Top-down and low-sun views often need higher exposure
+- Sun glitter is filtered (sub-pixel facets become a smooth sheen), so sun-facing views show a broad bright patch rather than individual sparkles beyond ~50 m
 - Local wake/foam live on a **256 m** patch with a sponge — no far-wake continuation yet (M5)
 - No coastline, underwater camera, or scene planar reflections yet (M6)
 - Empirical planing / foam / spray rates are tuned approximations, not CFD
@@ -102,3 +112,19 @@ On an RTX 2080 SUPER @ 1600×900 / 144 Hz: ~**144 FPS** (vsync), GPU ≈ **0.9 m
 ## Research attribution
 
 Implements ideas from Tessendorf [R1], directional spectra practice [R2]/[R3]/[R4], Arc Blanc–style panel hydrostatics [R3], and Rabaud & Moisy wake-angle analysis [R7]. Whitecap coverage is Jacobian-inspired [R8]. Interactive water is a **perturbation-only spectral potential-flow wake**, not a reproduction of Xue et al. hybrid patches [R4] or wave particles [R5]. Full citations and fidelity labels: [`docs/research.md`](docs/research.md).
+
+## Verification and measurement (Phase 3)
+
+| Command | Produces |
+| --- | --- |
+| `npx playwright test tests/e2e/validation.spec.ts` | deterministic scenario captures (13 scenarios × 3 cameras) → `docs/images/validation/`, `docs/validation-scenarios.json` |
+| `npx playwright test tests/e2e/videos.spec.ts` | short clips (foam advection, quarter waves/sheets, hull contact, glint/reflection) → `docs/videos/` |
+| `npx playwright test tests/e2e/perf-subsystems.spec.ts` | per-subsystem frame cost at 1440p → `docs/bench-subsystems.json` |
+| `npx playwright test tests/e2e/resolution.spec.ts` | 1440p/4K × quality matrix → `docs/bench-resolution.json` |
+| `STRESS_MIN=10 npx playwright test tests/e2e/stress.spec.ts` | 10-minute stability run → `docs/stress-10min.json` |
+| `/depthrepro.html` (dev server) | standalone three r187 depth-copy reproduction |
+
+Runtime commands for scripted/deterministic use: `lockstep:1`, `quality:low|medium|high|ultra`,
+`autoquality:1`. Debug views (GUI → Rendering → Debug view) include per-contribution normals,
+roughness, foam age/turbulence/bubbles, breaking, surface velocity, pressure, grid boundaries and
+the planar boat reflection. Status by verification level: `docs/implementation-status.md`.

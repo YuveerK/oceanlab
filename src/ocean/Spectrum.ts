@@ -85,6 +85,51 @@ export function dispersionOmega(k: number, depth: number): number {
   return Math.sqrt(GRAVITY * k * Math.tanh(Math.min(k * depth, 20)));
 }
 
+/** Kinematic surface tension σ/ρ of sea water (m³/s²): 0.074 N/m ÷ 1025 kg/m³. */
+export const SURFACE_TENSION = 0.074 / 1025;
+
+/**
+ * Gravity–capillary dispersion ω² = (g k + (σ/ρ) k³) tanh(k d). Capillarity matters only for
+ * λ ≲ 10 cm (it equals gravity at λ ≈ 1.7 cm); used for the time evolution of the cascades so
+ * the shortest (gravity–capillary) band moves at its true phase speed.
+ */
+export function dispersionOmegaGC(k: number, depth: number): number {
+  return Math.sqrt((GRAVITY * k + SURFACE_TENSION * k * k * k) * Math.tanh(Math.min(k * depth, 20)));
+}
+
+/**
+ * Cox & Munk (1954) clean-surface mean-square slope (sum of both directions), from sun-glitter
+ * photographs: mss = 0.003 + 5.12·10⁻³ · U12.5 (U in m/s; U10 used here, a small difference).
+ */
+export function coxMunkMss(windSpeed: number): number {
+  return 0.003 + 5.12e-3 * Math.max(windSpeed, 0);
+}
+
+/**
+ * Calibrate the gravity–capillary band (the last cascade) so the total resolved mean-square slope
+ * does not exceed the Cox–Munk measurement for this wind (leaving `floor` for unresolved roughness).
+ * The saturation-range tail extrapolated from the wind-sea spectrum is wind-independent, whereas the
+ * measured short-wave slope grows with wind; without this the band over-roughened light winds.
+ * Only scales down. Returns the amplitude factor applied.
+ */
+export function calibrateCapillaryBand(spectra: CascadeSpectrum[], windSpeed: number, floor = 0.0015): number {
+  if (spectra.length < 4) return 1;
+  const last = spectra[spectra.length - 1];
+  const others = spectra.slice(0, -1).reduce((a, s) => a + s.expectedSlopeVarianceX + s.expectedSlopeVarianceZ, 0);
+  const own = last.expectedSlopeVarianceX + last.expectedSlopeVarianceZ;
+  if (own <= 0) return 1;
+  const target = Math.max(coxMunkMss(windSpeed) - floor - others, 0);
+  const f2 = Math.min(1, target / own);
+  const f = Math.sqrt(f2);
+  if (f >= 1) return 1;
+  for (let i = 0; i < last.h0.length; i++) last.h0[i] *= f;
+  for (let i = 0; i < last.h0Double.length; i++) last.h0Double[i] *= f;
+  last.expectedVariance *= f2;
+  last.expectedSlopeVarianceX *= f2;
+  last.expectedSlopeVarianceZ *= f2;
+  return f;
+}
+
 /** dω/dk for finite depth. Deep-water limit: g / (2ω). */
 export function dispersionDOmegaDk(k: number, depth: number): number {
   const kd = Math.min(k * depth, 20);
@@ -277,6 +322,10 @@ export const DEFAULT_CASCADES: CascadeConfig[] = [
   { size: 1024, n: 256 },
   { size: 128, n: 256 },
   { size: 16, n: 256 },
+  // Gravity–capillary band (λ ≈ 1.6–25 cm): never displaces the mesh (vertex weights fade it out),
+  // shades normals close to the camera, and its slope variance moves into BRDF roughness with
+  // distance. Its spectrum is the saturation-range tail of the wind sea (see research.md).
+  { size: 2, n: 256 },
 ];
 
 /** Default crossovers chosen inside both neighbours' resolved ranges (see docs/research.md). */
@@ -354,7 +403,7 @@ export function buildCascadeSpectrum(
       const kx = mx * dk;
       const kz = mz * dk;
       const k = Math.hypot(kx, kz);
-      omega[idx] = quantizeOmega(dispersionOmega(k, s.depthM));
+      omega[idx] = quantizeOmega(dispersionOmegaGC(k, s.depthM));
       // Exclude k = 0 and the Nyquist row/column (no self-conjugate partner for odd terms).
       if (k < 1e-9 || mx === -n / 2 || mz === -n / 2) continue;
       const w = cascadeWeight(cascadeIndex, k, bands);

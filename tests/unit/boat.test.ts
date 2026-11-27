@@ -1,7 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { BoatPhysics } from '../../src/physics/BoatPhysics';
-import { FlatWater } from '../../src/physics/WaterProviders';
+import { CpuWater, FlatWater, type WaterProvider } from '../../src/physics/WaterProviders';
+import { WaterSampler } from '../../src/ocean/WaterSampler';
+import { DEFAULT_CASCADES, buildCascadeSpectrum } from '../../src/ocean/Spectrum';
+import { SEA_STATES } from '../../src/presets/SeaStates';
 import { RHO_WATER } from '../../src/physics/Hydrodynamics';
 
 beforeAll(async () => {
@@ -20,6 +23,21 @@ function run(b: BoatPhysics, seconds: number, c = idle, each?: (t: number) => vo
 }
 
 describe('boat rigid body on flat water (Rapier)', () => {
+  it('integrates the requested elapsed time when airborne, with no water forces or thrust', () => {
+    for (const dt of [1 / 30, 1 / 60, 1 / 120]) {
+      const b = new BoatPhysics(RAPIER, new FlatWater());
+      b.body.setTranslation({ x: 0, y: 20, z: 0 }, true);
+      for (let i = 0; i < Math.round(0.5 / dt); i++) b.step(dt, { ...idle, throttleUp: true });
+      expect(b.state.linvel[1]).toBeCloseTo(-9.81 * 0.5, 3);
+      expect(b.forces.wettedArea).toBe(0);
+      expect(b.propulsion.thrust).toBe(0);
+      expect(b.time).toBeCloseTo(0.5);
+      b.reset(0, 0, 0);
+      expect(b.time).toBe(0);
+      b.dispose();
+    }
+  });
+
   it('settles at hydrostatic equilibrium: displaced volume → m/ρ, level, at rest', () => {
     const b = new BoatPhysics(RAPIER, new FlatWater());
     run(b, 20);
@@ -86,6 +104,68 @@ describe('boat rigid body on flat water (Rapier)', () => {
     const v0 = b.speed;
     run(b, 20, { ...idle, neutral: true });
     expect(b.speed).toBeLessThan(v0 * 0.3);
+    b.dispose();
+  });
+});
+
+describe('boat response to travelling waves', () => {
+  it('heaves with a long swell while staying bounded and in water contact', () => {
+    const amplitude = 0.35;
+    const omega = 2 * Math.PI / 6;
+    const k = omega * omega / 9.81;
+    const water: WaterProvider = {
+      name: 'analytic swell', status: () => 'analytic swell',
+      sample(points, count, time, height, velocity) {
+        for (let i = 0; i < count; i++) {
+          const phase = k * points[3 * i] - omega * time;
+          height[i] = amplitude * Math.cos(phase);
+          velocity[3 * i] = amplitude * omega * Math.cos(phase);
+          velocity[3 * i + 1] = amplitude * omega * Math.sin(phase);
+          velocity[3 * i + 2] = 0;
+        }
+      },
+    };
+    const b = new BoatPhysics(RAPIER, water);
+    let minY = Infinity, maxY = -Infinity, maxRoll = 0, maxPitch = 0;
+    let squaredDraftError = 0, samples = 0;
+    run(b, 30, idle, (t) => {
+      if (t < 12) return;
+      const y = b.state.pos[1];
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      maxRoll = Math.max(maxRoll, Math.abs(b.roll));
+      maxPitch = Math.max(maxPitch, Math.abs(b.pitch));
+      const surface = amplitude * Math.cos(k * b.state.pos[0] - omega * b.time);
+      squaredDraftError += (surface - y - 0.3) ** 2;
+      samples++;
+    });
+    expect(maxY - minY).toBeGreaterThan(0.45);
+    expect(maxY - minY).toBeLessThan(1.1);
+    expect(Math.sqrt(squaredDraftError / samples)).toBeLessThan(0.15);
+    expect(maxRoll).toBeLessThan(0.05);
+    expect(maxPitch).toBeLessThan(0.2);
+    b.dispose();
+  });
+});
+
+describe('planing in short wind waves', () => {
+  it('stays in water contact at full throttle in a gentle sea (no hopping)', { timeout: 120_000 }, () => {
+    const sampler = new WaterSampler();
+    sampler.setSpectra(DEFAULT_CASCADES.map((_, c) => buildCascadeSpectrum(SEA_STATES.gentle.state, c)));
+    const b = new BoatPhysics(RAPIER, new CpuWater(sampler, { x: 0, z: 0 }));
+    b.propulsion.lever = 1;
+    let airborne = 0;
+    let samples = 0;
+    for (let i = 0; i < 22 * 60; i++) {
+      b.setTime(i * DT);
+      b.step(DT, idle);
+      if (i * DT < 10) continue;
+      samples++;
+      if (b.forces.wettedArea < 0.3) airborne++;
+    }
+    // Before the hull-scale wave filter this was ≈ 7 % of steps clear of the water.
+    expect(b.speed * 1.944).toBeGreaterThan(25);
+    expect(airborne / samples).toBeLessThan(0.01);
     b.dispose();
   });
 });

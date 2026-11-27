@@ -29,6 +29,7 @@ import {
   DISPERSION_REPEAT_PERIOD_S,
   OMEGA_QUANTUM,
   buildCascadeSpectrum,
+  calibrateCapillaryBand,
   type CascadeConfig,
   type CascadeSpectrum,
   type SeaState,
@@ -134,6 +135,8 @@ export class WaveCascades {
     const n = this.n;
     const nn = n * n;
     this.spectra = this.cascades.map((_, c) => buildCascadeSpectrum(state, c, this.cascades));
+    // Total slope statistics consistent with Cox–Munk (gravity–capillary band is wind-dependent).
+    calibrateCapillaryBand(this.spectra, state.windSpeed10m);
     const h0Attr = this.h0.value;
     const h0Arr = h0Attr.array as Float32Array;
     const wdAttr = this.waveData.value;

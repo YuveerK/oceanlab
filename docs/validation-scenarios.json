@@ -1,0 +1,145 @@
+[
+  {
+    "id": "stationary-engine-off",
+    "simTimeS": 6,
+    "speedKn": 0,
+    "pitchDeg": -0.1,
+    "rollDeg": 0,
+    "wettedAreaM2": 9.93,
+    "thrustKN": 0,
+    "hullLoad": 1.09,
+    "waterQuery": "CPU (100% of variance)"
+  },
+  {
+    "id": "low-speed-thrust",
+    "simTimeS": 10,
+    "speedKn": 3.3,
+    "pitchDeg": 0.6,
+    "rollDeg": 0,
+    "wettedAreaM2": 9.55,
+    "thrustKN": 0.41,
+    "hullLoad": 1.19,
+    "waterQuery": "CPU (100% of variance)"
+  },
+  {
+    "id": "straight-05kn",
+    "simTimeS": 14,
+    "speedKn": 5.6,
+    "pitchDeg": 0,
+    "rollDeg": -0.2,
+    "wettedAreaM2": 8.78,
+    "thrustKN": 0,
+    "hullLoad": 1.15,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "straight-15kn",
+    "simTimeS": 14,
+    "speedKn": 14.5,
+    "pitchDeg": 1.6,
+    "rollDeg": -0.2,
+    "wettedAreaM2": 5.68,
+    "thrustKN": 2.03,
+    "hullLoad": 3.26,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "straight-25kn",
+    "simTimeS": 16,
+    "speedKn": 23.7,
+    "pitchDeg": 3.2,
+    "rollDeg": 0.2,
+    "wettedAreaM2": 3.79,
+    "thrustKN": 1.84,
+    "hullLoad": 7.24,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "straight-35kn",
+    "simTimeS": 16,
+    "speedKn": 35.3,
+    "pitchDeg": 0,
+    "rollDeg": 0.1,
+    "wettedAreaM2": 2.82,
+    "thrustKN": 2.4,
+    "hullLoad": 11.57,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "rapid-acceleration",
+    "simTimeS": 4,
+    "speedKn": 25.2,
+    "pitchDeg": 1.2,
+    "rollDeg": 0.2,
+    "wettedAreaM2": 3.85,
+    "thrustKN": 4.55,
+    "hullLoad": 6.74,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "coasting",
+    "simTimeS": 17,
+    "speedKn": 24.5,
+    "pitchDeg": 1.4,
+    "rollDeg": -0.4,
+    "wettedAreaM2": 4.11,
+    "thrustKN": 0,
+    "hullLoad": 6.15,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "emergency-deceleration",
+    "simTimeS": 16,
+    "speedKn": 17.3,
+    "pitchDeg": 1.8,
+    "rollDeg": 0,
+    "wettedAreaM2": 5.33,
+    "thrustKN": -4.5,
+    "hullLoad": 3.73,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "sharp-turn",
+    "simTimeS": 15,
+    "speedKn": 26,
+    "pitchDeg": 2.1,
+    "rollDeg": 13.6,
+    "wettedAreaM2": 4.39,
+    "thrustKN": 4.28,
+    "hullLoad": 12.71,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "s-turn",
+    "simTimeS": 22,
+    "speedKn": 21,
+    "pitchDeg": 2.1,
+    "rollDeg": -7.5,
+    "wettedAreaM2": 5.06,
+    "thrustKN": 4.67,
+    "hullLoad": 4.66,
+    "waterQuery": "CPU (61% of variance)"
+  },
+  {
+    "id": "gentle-swell",
+    "simTimeS": 14,
+    "speedKn": 35.3,
+    "pitchDeg": 1.1,
+    "rollDeg": 0.1,
+    "wettedAreaM2": 3.25,
+    "thrustKN": 2.42,
+    "hullLoad": 9.48,
+    "waterQuery": "CPU (77% of variance)"
+  },
+  {
+    "id": "rough",
+    "simTimeS": 14,
+    "speedKn": 32.7,
+    "pitchDeg": -3.2,
+    "rollDeg": 1.2,
+    "wettedAreaM2": 3.07,
+    "thrustKN": 2.44,
+    "hullLoad": 9.47,
+    "waterQuery": "CPU (88% of variance)"
+  }
+]

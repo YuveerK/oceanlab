@@ -24,12 +24,15 @@ import {
   Fn, If, abs, cos, exp, float, instanceIndex, instancedArray, max, min, round, select, sin, smoothstep, sqrt, tan,
   textureStore, uint, uniform, uvec2, vec2, vec4, uniformArray,
 } from 'three/tsl';
-import { HalfFloatType, LinearFilter, RepeatWrapping, StorageTexture, Vector2, Vector3, Vector4, type ComputeNode, type Node, type StorageBufferNode, type WebGPURenderer } from 'three/webgpu';
+import { HalfFloatType, NearestFilter, RepeatWrapping, StorageTexture, Vector2, Vector3, Vector4, type ComputeNode, type Node, type StorageBufferNode, type WebGPURenderer } from 'three/webgpu';
 import { GpuFFT } from '../gpu/GpuFFT';
+import { TRACK_POINTS } from './BowWave';
 import { GRAVITY } from '../ocean/Spectrum';
 import { cflSubsteps } from './BaselineWaveCpu';
 
 export const MAX_IMPULSES = 16;
+/** Hull footprint sub-samples per wake cell and axis (anti-aliasing; mirrored on the CPU). */
+export const HULL_SS = 3;
 /** 'spectral' = dispersive linear potential flow (§7.2); 'baseline' = damped wave equation (§7.1). */
 export type WakeMode = 'spectral' | 'baseline';
 const FWD_FIELDS = 2;
@@ -44,6 +47,8 @@ export interface WakeSolverOptions {
   pressureFilter: number;
   spongeInner: number;
   spongeRate: number;
+  /** Hull footprint sub-samples per cell and axis (anti-aliasing); default HULL_SS. */
+  hullSubsamples?: number;
 }
 
 export const DEFAULT_WAKE: WakeSolverOptions = {
@@ -60,6 +65,13 @@ export const DEFAULT_WAKE: WakeSolverOptions = {
 const mulI = (a: Node<'vec2'>) => vec2(a.y.negate(), a.x);
 
 /** TSL mirror of HullGeometry's analytic hull (local frame, +x bow, +y up, +z starboard). */
+/** Gunwale half-breadth of the analytic hull at local x (m); 0 beyond the bow. */
+export function hullHalfBreadth(lx: Node<'float'>): Node<'float'> {
+  const t = lx.sub(0.3).div(2.7);
+  const ell = sqrt(max(float(1).sub(t.mul(t)), 0));
+  return select(lx.lessThan(0.3), float(1.1), ell.mul(1.1));
+}
+
 export function hullBottomY(lx: Node<'float'>, lz: Node<'float'>): Node<'float'> {
   const t = lx.sub(0.3).div(2.7);
   const ell = sqrt(max(float(1).sub(t.mul(t)), 0));
@@ -74,6 +86,17 @@ export function hullBottomY(lx: Node<'float'>, lz: Node<'float'>): Node<'float'>
   const side = yc.add(ys.sub(yc).mul(a.sub(bc).div(max(bg.sub(bc), 1e-4))));
   const inside = lx.greaterThan(-3.0).and(lx.lessThan(3.0)).and(a.lessThan(bg));
   return select(inside, select(a.lessThan(bc), bottom, side), float(1e4));
+}
+
+/** Pressure taper toward the transom (local x = −3 m): 0 at the stern edge, 1 from 0.7 m forward. */
+export const TRANSOM_X = -3.0;
+export const TRANSOM_TAPER = 0.7;
+function transomTaper(lx: Node<'float'>): Node<'float'> {
+  return smoothstep(TRANSOM_X, TRANSOM_X + TRANSOM_TAPER, lx);
+}
+export function transomTaperCpu(lx: number): number {
+  const t = Math.min(Math.max((lx - TRANSOM_X) / TRANSOM_TAPER, 0), 1);
+  return t * t * (3 - 2 * t);
 }
 
 export class WakeSolver {
@@ -100,6 +123,15 @@ export class WakeSolver {
    * load normalisation so a planing hull still radiates divergent/transverse arms.
    */
   readonly uWaveMake = uniform(0);
+  /** Near-field bow-wave crest amplitude (m), see BowWave.ts. */
+  readonly uBowWave = uniform(0);
+  /** Largest bow-wave strength recorded along the track (early-out for the near-field pattern). */
+  readonly uBowWaveMax = uniform(0);
+  /** Smoothed heading rate (rad/s), for laying the near-field pattern along the curved track. */
+  readonly uTurnRate = uniform(0);
+  /** Recorded boat path for the near-field pattern (see BowWave.trackCoords). */
+  readonly track: Vector4[] = Array.from({ length: TRACK_POINTS }, () => new Vector4());
+  readonly uTrack = uniformArray(this.track, 'vec4');
   /** Local water plane under the boat: (η at boat x/z, ∂η/∂x, ∂η/∂z). */
   readonly uPlane = uniform(new Vector3());
   /**
@@ -176,6 +208,7 @@ export class WakeSolver {
     const o = this.options;
     const { uCenter, uBoatPos, uBoatR0, uBoatR1, uBoatR2, uBoatVel, uWaveMake, uPlane, uHullGain, uImpulses, uDt } = this;
     const g = GRAVITY;
+    const SS = o.hullSubsamples ?? HULL_SS;
     return Fn(() => {
       const i = instanceIndex;
       const ix = i.bitAnd(uint(n - 1));
@@ -189,30 +222,46 @@ export class WakeSolver {
       const sp = select(r.greaterThan(0.97), float(0), exp(s.mul(s).mul(-o.spongeRate).mul(uDt)));
       A.element(i).assign(S.element(i).mul(sp));
       const w = uCenter.add(rel);
-      // Hull: intersect the vertical line through w with the tilted hull bottom (2 fixed-point steps).
-      const dxw = w.x.sub(uBoatPos.x);
-      const dzw = w.y.sub(uBoatPos.z);
-      const yw = uBoatPos.y.toVar();
+      // Hull: intersect the vertical line through w with the tilted hull bottom (2 fixed-point steps),
+      // averaged over SS×SS sub-samples per cell. A single sample per cell made the footprint edges
+      // (above all the square transom) snap from cell to cell as the boat moved, pulsing the load
+      // at U/dx (≈ 20 Hz at 20 kn) and radiating a regular washboard of ripples into the wake.
       const head = float(0).toVar();
-      const near = abs(dxw).lessThan(6.0).and(abs(dzw).lessThan(6.0));
+      const near = abs(w.x.sub(uBoatPos.x)).lessThan(6.0).and(abs(w.y.sub(uBoatPos.z)).lessThan(6.0));
       If(near.and(uHullGain.greaterThan(0)), () => {
-        for (let it = 0; it < 2; it++) {
-          const dy = yw.sub(uBoatPos.y);
-          // local = Rᵀ (w − pos): columns of R.
-          const lx = uBoatR0.x.mul(dxw).add(uBoatR1.x.mul(dy)).add(uBoatR2.x.mul(dzw));
-          const lz = uBoatR0.z.mul(dxw).add(uBoatR1.z.mul(dy)).add(uBoatR2.z.mul(dzw));
-          const ly = hullBottomY(lx, lz);
-          yw.assign(uBoatPos.y.add(uBoatR1.x.mul(lx)).add(uBoatR1.y.mul(ly)).add(uBoatR1.z.mul(lz)));
+        const acc = float(0).toVar();
+        for (let sx = 0; sx < SS; sx++) {
+          for (let sz = 0; sz < SS; sz++) {
+            const ox = ((sx + 0.5) / SS - 0.5) * dx;
+            const oz = ((sz + 0.5) / SS - 0.5) * dx;
+            const dxw = w.x.add(ox).sub(uBoatPos.x);
+            const dzw = w.y.add(oz).sub(uBoatPos.z);
+            const yw = uBoatPos.y.toVar();
+            const lxLast = float(0).toVar();
+            for (let it = 0; it < 2; it++) {
+              const dy = yw.sub(uBoatPos.y);
+              // local = Rᵀ (w − pos): columns of R.
+              const lx = uBoatR0.x.mul(dxw).add(uBoatR1.x.mul(dy)).add(uBoatR2.x.mul(dzw));
+              const lz = uBoatR0.z.mul(dxw).add(uBoatR1.z.mul(dy)).add(uBoatR2.z.mul(dzw));
+              const ly = hullBottomY(lx, lz);
+              yw.assign(uBoatPos.y.add(uBoatR1.x.mul(lx)).add(uBoatR1.y.mul(ly)).add(uBoatR1.z.mul(lz)));
+              lxLast.assign(lx);
+            }
+            const plane = uPlane.x.add(uPlane.y.mul(dxw)).add(uPlane.z.mul(dzw));
+            // Pressure falls to atmospheric where the flow leaves the transom (no step at the stern).
+            acc.addAssign(max(plane.sub(yw), 0).mul(transomTaper(lxLast)));
+          }
         }
-        const plane = uPlane.x.add(uPlane.y.mul(dxw)).add(uPlane.z.mul(dzw));
-        head.assign(min(max(plane.sub(yw), 0).mul(uHullGain), 1.8));
+        head.assign(min(acc.mul(uHullGain).div(SS * SS), 1.8));
       });
       // Slender-ship Kelvin pair: bow elevation (negative head) + stern trough, ∝ U²/g.
       // Modest amplitudes — large sources pile into an unphysical tubular stern ridge.
       const spd2 = uBoatVel.dot(uBoatVel);
       If(spd2.greaterThan(1.0).and(uWaveMake.greaterThan(0.02)), () => {
-        const amp = min(spd2.div(g).mul(0.1), 0.45).mul(uWaveMake);
-        const fwd = vec2(uBoatR0.x, uBoatR0.z);
+        const amp = min(spd2.div(g).mul(0.1), 0.6).mul(uWaveMake);
+        // Columns of local-to-world R: forward and starboard in the world XZ plane.
+        const fwd = vec2(uBoatR0.x, uBoatR2.x);
+        const right = vec2(uBoatR0.z, uBoatR2.z);
         const bow = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(2.5));
         const stern = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-2.8));
         const db = w.sub(bow);
@@ -220,9 +269,9 @@ export class WakeSolver {
         head.addAssign(amp.negate().mul(exp(db.dot(db).mul(-1.0 / (1.1 * 1.1 * 2)))));
         head.addAssign(amp.mul(0.7).mul(exp(ds.dot(ds).mul(-1.0 / (1.3 * 1.3 * 2)))));
         // Soft shoulder lobes feed divergent arms without dominating the centreline.
-        const port = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.4)).add(vec2(uBoatR2.x, uBoatR2.z).mul(1.05));
-        const stbd = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(0.4)).add(vec2(uBoatR2.x, uBoatR2.z).mul(-1.05));
-        const side = amp.mul(0.22);
+        const port = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-0.4)).add(right.mul(1.05));
+        const stbd = vec2(uBoatPos.x, uBoatPos.z).add(fwd.mul(-0.4)).add(right.mul(-1.05));
+        const side = amp.mul(0.55);
         const dp = w.sub(port);
         const dt2 = w.sub(stbd);
         head.addAssign(side.mul(exp(dp.dot(dp).mul(-1.0 / (0.7 * 0.7 * 2)))));
@@ -424,8 +473,10 @@ function makeTex(n: number, name: string): StorageTexture {
   t.type = HalfFloatType;
   t.wrapS = RepeatWrapping;
   t.wrapT = RepeatWrapping;
-  t.magFilter = LinearFilter;
-  t.minFilter = LinearFilter;
+  // Nearest + manual bilinear in every consumer (TexelFetch.ts): no sampler binding, which keeps
+  // the ocean shader and water-query kernel within WebGPU's 16-samplers-per-stage limit.
+  t.magFilter = NearestFilter;
+  t.minFilter = NearestFilter;
   t.generateMipmaps = false;
   t.name = name;
   return t;

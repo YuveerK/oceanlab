@@ -14,7 +14,10 @@ export interface WaterOptics {
 }
 
 export const WATER_OPTICS: Record<string, WaterOptics> = {
-  openOcean: { name: 'Open ocean', absorption: [0.45, 0.068, 0.018], backscatter: [0.0009, 0.0016, 0.0032], fogDensity: 1 / 60000 },
+  openOcean: { name: 'Deep blue ocean', absorption: [0.45, 0.068, 0.018], backscatter: [0.0009, 0.0016, 0.0032], fogDensity: 1 / 60000 },
   tropical: { name: 'Clear tropical', absorption: [0.42, 0.06, 0.028], backscatter: [0.0035, 0.0062, 0.0085], fogDensity: 1 / 70000 },
   coastal: { name: 'Turbid coastal', absorption: [0.52, 0.14, 0.32], backscatter: [0.011, 0.014, 0.012], fogDensity: 1 / 25000 },
+  // CDOM-rich, low-particle coastal water (e.g. Baltic, humic estuaries): strong blue absorption,
+  // little scattering → dark olive-brown body colour.
+  darkCoastal: { name: 'Dark coastal', absorption: [0.6, 0.26, 0.95], backscatter: [0.0022, 0.0026, 0.0024], fogDensity: 1 / 30000 },
 };
